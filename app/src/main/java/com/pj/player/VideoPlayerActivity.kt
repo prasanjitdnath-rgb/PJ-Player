@@ -14,6 +14,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -80,6 +86,7 @@ class PlayerUiState {
     var scale by mutableStateOf(VideoScale.FIT)
     var speed by mutableFloatStateOf(1f)
     var isPlaying by mutableStateOf(false)
+    var buffering by mutableStateOf(false)
     var positionMs by mutableLongStateOf(0L)
     var durationMs by mutableLongStateOf(0L)
     var videoSize by mutableStateOf(IntSize.Zero)
@@ -165,11 +172,23 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         if (uri != null) open(uri) else picker.launch(arrayOf("video/*"))
     }
 
+    private var items: List<MediaItem> = emptyList()
+
+    private fun mediaItem(uri: Uri, title: String) = MediaItem.Builder().setUri(uri)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
+
     private fun open(uri: Uri) {
+        val title = intent?.getStringExtra("title") ?: displayName(uri) ?: uri.lastPathSegment ?: "Video"
+        val queue = PlaybackQueue.items
+        var start = 0
+        items = if (queue.any { it.uri == uri }) {
+            start = queue.indexOfFirst { it.uri == uri }
+            queue.map { mediaItem(it.uri, it.name) }
+        } else listOf(mediaItem(uri, title))
         ui.uri = uri
-        ui.title = intent?.getStringExtra("title") ?: displayName(uri) ?: uri.lastPathSegment ?: "Video"
+        ui.title = title
         player = buildPlayer(ui.softwareDecoder).also {
-            it.setMediaItem(MediaItem.fromUri(uri)); it.prepare(); it.playWhenReady = true
+            it.setMediaItems(items, start, 0L); it.prepare(); it.playWhenReady = true
         }
     }
 
@@ -208,6 +227,14 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                             reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
                         ) manager.flush()
                     }
+                    override fun onPlaybackStateChanged(state: Int) {
+                        ui.buffering = state == Player.STATE_BUFFERING
+                    }
+                    override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                        item?.mediaMetadata?.title?.toString()?.let { ui.title = it }
+                        item?.localConfiguration?.uri?.let { ui.uri = it }
+                        if (ui.dubOn) manager.flush()
+                    }
                     override fun onVideoSizeChanged(v: VideoSize) {
                         ui.videoSize = IntSize(v.width, v.height)
                     }
@@ -227,10 +254,11 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         val old = player ?: return
         val pos = old.currentPosition
         val play = old.playWhenReady
+        val idx = old.currentMediaItemIndex
         ui.softwareDecoder = !ui.softwareDecoder
         old.release()
         player = buildPlayer(ui.softwareDecoder).also {
-            it.setMediaItem(MediaItem.fromUri(ui.uri!!)); it.seekTo(pos); it.prepare(); it.playWhenReady = play
+            it.setMediaItems(items, idx, pos); it.prepare(); it.playWhenReady = play
         }
         toast(if (ui.softwareDecoder) "Software decoder" else "Hardware decoder")
     }
@@ -386,12 +414,18 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
         )
 
         // ---- Controls ----
-        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.TopCenter)) {
+        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
             TopBar(ui, actions)
         }
-        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.BottomCenter)) {
+        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
             BottomBar(player, ui, actions)
         }
+
+        AnimatedVisibility(
+            ui.controlsVisible && !ui.locked && !ui.buffering, Modifier.align(Alignment.Center),
+            enter = fadeIn(), exit = fadeOut(),
+        ) { CenterControls(player, ui, actions) }
+        if (ui.buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Pj.accent)
 
         // Locked: only an unlock icon, top-left.
         AnimatedVisibility(ui.locked && ui.unlockVisible, Modifier.align(Alignment.TopStart).padding(24.dp)) {
@@ -404,7 +438,7 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
         // Dub sync indicator
         if (ui.dubState == LiveDubbingManager.State.STARTING) {
             Row(
-                Modifier.align(Alignment.Center).clip(RoundedCornerShape(16.dp))
+                Modifier.align(Alignment.TopCenter).padding(top = 84.dp).clip(RoundedCornerShape(16.dp))
                     .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 20.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -417,38 +451,84 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
     }
 }
 
+private object Pj {
+    val accent = Color(0xFF22D3EE)
+    val accent2 = Color(0xFF6366F1)
+    val glass = Color(0xA00B0F14)
+    val dim = Color(0xB3FFFFFF)
+    val brand get() = Brush.linearGradient(listOf(accent, accent2))
+}
+
+@Composable
+private fun GlassButton(icon: ImageVector, desc: String, size: Dp = 40.dp, iconSize: Dp = 22.dp, onClick: () -> Unit) {
+    Box(Modifier.size(size).clip(CircleShape).background(Pj.glass).clickable(onClick = onClick), Alignment.Center) {
+        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(iconSize))
+    }
+}
+
+@Composable
+private fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Column(
+        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, label, tint = Color.White, modifier = Modifier.size(22.dp))
+        Text(label, color = Pj.dim, fontSize = 11.sp)
+    }
+}
+
 @Composable
 private fun TopBar(ui: PlayerUiState, actions: PlayerActions) {
     Row(
         Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.75f), Color.Transparent)))
-            .statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent)))
+            .statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        IconButton({ actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
-        Text(ui.title, color = Color.White, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-
-        Text(
-            if (ui.softwareDecoder) "SW" else "HW", color = Color.White, fontSize = 12.sp,
-            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(if (ui.softwareDecoder) Color(0xFFB26A00) else Color(0xFF2E7D32))
-                .clickable { actions.toggleDecoder(); ui.touch() }.padding(horizontal = 8.dp, vertical = 4.dp),
-        )
-
-        val dubColor = if (ui.dubOn) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.18f)
-        Row(
-            Modifier.clip(RoundedCornerShape(20.dp)).background(dubColor)
-                .clickable { actions.setDubbing(!ui.dubOn); ui.touch() }.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(Icons.Default.Translate, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Text("Auto Dub", color = Color.White, fontSize = 13.sp)
+        GlassButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { actions.back() }
+        Column(Modifier.weight(1f)) {
+            Text(ui.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val res = if (ui.videoSize.height > 0) "${ui.videoSize.height}p  •  " else ""
+            Text("$res${if (ui.softwareDecoder) "Software" else "Hardware"} decoder", color = Pj.dim, fontSize = 11.sp)
         }
         Text(
-            "${ui.srcLang.uppercase()} → ${ui.tgtLang.uppercase()}", color = Color.White, fontSize = 12.sp,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.18f))
-                .clickable { ui.showLangDialog = true; ui.touch() }.padding(horizontal = 10.dp, vertical = 6.dp),
+            if (ui.softwareDecoder) "SW" else "HW", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Pj.glass)
+                .clickable { actions.toggleDecoder(); ui.touch() }.padding(horizontal = 10.dp, vertical = 8.dp),
         )
+        val on = ui.dubOn
+        Row(
+            Modifier.clip(RoundedCornerShape(50))
+                .background(if (on) Pj.brand else Brush.linearGradient(listOf(Pj.glass, Pj.glass)))
+                .clickable { actions.setDubbing(!ui.dubOn); ui.touch() }.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Text("Auto Dub", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Text(
+            "${ui.srcLang.uppercase()} → ${ui.tgtLang.uppercase()}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Pj.glass)
+                .clickable { ui.showLangDialog = true; ui.touch() }.padding(horizontal = 10.dp, vertical = 8.dp),
+        )
+    }
+}
+
+@Composable
+private fun CenterControls(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActions) {
+    Row(horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlassButton(Icons.Default.Replay10, "Back 10 seconds", 52.dp, 28.dp) { actions.seekBy(-10_000); ui.touch() }
+        GlassButton(Icons.Default.SkipPrevious, "Previous", 52.dp, 28.dp) { player.seekToPrevious(); ui.touch() }
+        Box(
+            Modifier.size(78.dp).clip(CircleShape).background(Pj.brand)
+                .clickable { if (player.isPlaying) player.pause() else player.play(); ui.touch() },
+            Alignment.Center,
+        ) {
+            Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", tint = Color.White, modifier = Modifier.size(46.dp))
+        }
+        GlassButton(Icons.Default.SkipNext, "Next", 52.dp, 28.dp) { player.seekToNext(); ui.touch() }
+        GlassButton(Icons.Default.Forward10, "Forward 10 seconds", 52.dp, 28.dp) { actions.seekBy(10_000); ui.touch() }
     }
 }
 
@@ -463,59 +543,57 @@ private fun BottomBar(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
 
     Column(
         Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))))
-            .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+            .navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp)
     ) {
         // Scrub preview bubble
-        BoxWithConstraints(Modifier.fillMaxWidth().height(if (scrub != null) 100.dp else 0.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(if (scrub != null) 104.dp else 0.dp)) {
             if (scrub != null) {
-                val bubbleW = 130.dp
+                val bubbleW = 132.dp
                 Column(
                     Modifier.offset(x = (maxWidth - bubbleW) * scrub!!.coerceIn(0f, 1f)).width(bubbleW),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     thumb?.let {
-                        Image(it.asImageBitmap(), null, Modifier.width(bubbleW).height(72.dp).clip(RoundedCornerShape(6.dp)))
+                        Image(it.asImageBitmap(), null, Modifier.width(bubbleW).height(74.dp).clip(RoundedCornerShape(10.dp)))
                     }
-                    Text(formatTime(scrubMs ?: 0), color = Color.White, fontSize = 13.sp)
+                    Text(formatTime(scrubMs ?: 0), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(formatTime(scrubMs ?: ui.positionMs), color = Color.White, fontSize = 12.sp)
-            Slider(
-                value = scrub ?: frac,
-                onValueChange = { scrub = it; ui.touch() },
-                onValueChangeFinished = { scrub?.let { actions.seekTo((it * dur).toLong()) }; scrub = null },
-                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-            )
-            Text(formatTime(dur), color = Color.White, fontSize = 12.sp)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ ui.locked = true; ui.unlockVisible = true; ui.controlsVisible = false; ui.touch() }) {
-                Icon(Icons.Default.Lock, "Lock", tint = Color.White)
+        Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Pj.glass).padding(horizontal = 18.dp, vertical = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(formatTime(scrubMs ?: ui.positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Slider(
+                    value = scrub ?: frac,
+                    onValueChange = { scrub = it; ui.touch() },
+                    onValueChangeFinished = { scrub?.let { actions.seekTo((it * dur).toLong()) }; scrub = null },
+                    colors = SliderDefaults.colors(
+                        thumbColor = Pj.accent, activeTrackColor = Pj.accent,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                    ),
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                )
+                Text(formatTime(dur), color = Pj.dim, fontSize = 12.sp)
             }
-            IconButton({ player.seekToPrevious(); ui.touch() }) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White) }
-            IconButton({ if (player.isPlaying) player.pause() else player.play(); ui.touch() }, Modifier.size(56.dp)) {
-                Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", tint = Color.White, modifier = Modifier.size(40.dp))
-            }
-            IconButton({ player.seekToNext(); ui.touch() }) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White) }
-
-            TextButton({
-                val all = VideoScale.entries
-                ui.scale = all[(all.indexOf(ui.scale) + 1) % all.size]; ui.touch()
-            }) { Icon(Icons.Default.AspectRatio, null, tint = Color.White); Spacer(Modifier.width(4.dp)); Text(ui.scale.label, color = Color.White) }
-
-            Box {
-                TextButton({ speedMenu = true; ui.touch() }) { Text("${ui.speed}x", color = Color.White) }
-                DropdownMenu(speedMenu, { speedMenu = false }) {
-                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { s ->
-                        DropdownMenuItem(
-                            text = { Text("${s}x") },
-                            onClick = { ui.speed = s; player.setPlaybackSpeed(s); speedMenu = false },
-                        )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                ToolButton(Icons.Default.Lock, "Lock") { ui.locked = true; ui.unlockVisible = true; ui.controlsVisible = false; ui.touch() }
+                ToolButton(Icons.Default.AspectRatio, ui.scale.label) {
+                    val all = VideoScale.entries
+                    ui.scale = all[(all.indexOf(ui.scale) + 1) % all.size]; ui.touch()
+                }
+                Box {
+                    ToolButton(Icons.Default.Speed, "${ui.speed}x") { speedMenu = true; ui.touch() }
+                    DropdownMenu(speedMenu, { speedMenu = false }) {
+                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
+                            DropdownMenuItem(
+                                text = { Text("${sp}x") },
+                                onClick = { ui.speed = sp; player.setPlaybackSpeed(sp); speedMenu = false },
+                            )
+                        }
                     }
                 }
+                ToolButton(Icons.Default.Tune, "Dub setup") { ui.showLangDialog = true; ui.touch() }
             }
         }
     }
