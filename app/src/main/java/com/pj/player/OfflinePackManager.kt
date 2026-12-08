@@ -18,17 +18,11 @@ import java.util.zip.ZipInputStream
 
 const val VOSK_MODELS_PAGE = "https://alphacephei.com/vosk/models"
 
-/** Small (~40–50 MB) Vosk speech models, keyed by source-language code. */
+/** Small (~40–50 MB) Vosk speech models for the Auto Dub source languages. */
 val VOSK_MODELS = mapOf(
-    "en" to "vosk-model-small-en-us-0.15",
-    "hi" to "vosk-model-small-hi-0.22",
-    "es" to "vosk-model-small-es-0.42",
-    "fr" to "vosk-model-small-fr-0.22",
-    "de" to "vosk-model-small-de-0.15",
-    "ru" to "vosk-model-small-ru-0.22",
-    "pt" to "vosk-model-small-pt-0.3",
-    "ja" to "vosk-model-small-ja-0.22",
     "zh" to "vosk-model-small-cn-0.22",
+    "ja" to "vosk-model-small-ja-0.22",
+    "ko" to "vosk-model-small-ko-0.22",
 )
 
 fun voskModelUrl(lang: String) = "$VOSK_MODELS_PAGE/${VOSK_MODELS[lang]}.zip"
@@ -53,7 +47,7 @@ class OfflinePackManager(private val context: Context) {
         try {
             if (src !in VOSK_MODELS) error("No offline speech model for '$src'")
             if (!isInstalled(src)) downloadVosk(src)
-            if (src != tgt) {
+            if (src != tgt) { // translation models: source language + Hindi
                 _state.value = PackState("Downloading translation models…", 0.96f, true)
                 for (code in listOf(src, tgt)) {
                     val tag = TranslateLanguage.fromLanguageTag(code) ?: continue

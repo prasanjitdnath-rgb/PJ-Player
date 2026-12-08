@@ -1,12 +1,20 @@
 package com.pj.player
 
+import android.app.PictureInPictureParams
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import android.util.Rational
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -14,20 +22,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -40,10 +45,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,16 +67,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
+import java.io.File
+import java.util.Locale
 import kotlin.math.min
-
-data class Lang(val code: String, val name: String)
-
-val DUB_LANGS = listOf(
-    Lang("en", "English"), Lang("hi", "Hindi"), Lang("bn", "Bengali"), Lang("es", "Spanish"),
-    Lang("fr", "French"), Lang("de", "German"), Lang("ar", "Arabic"), Lang("ja", "Japanese"),
-    Lang("zh", "Chinese"), Lang("ru", "Russian"), Lang("pt", "Portuguese"), Lang("ta", "Tamil"), Lang("ur", "Urdu"),
-)
 
 class PlayerUiState {
     var uri by mutableStateOf<Uri?>(null)
@@ -79,10 +79,6 @@ class PlayerUiState {
     var locked by mutableStateOf(false)
     var unlockVisible by mutableStateOf(false)
     var softwareDecoder by mutableStateOf(false)
-    var dubOn by mutableStateOf(false)
-    var dubState by mutableStateOf(LiveDubbingManager.State.OFF)
-    var srcLang by mutableStateOf("en")
-    var tgtLang by mutableStateOf("hi")
     var scale by mutableStateOf(VideoScale.FIT)
     var speed by mutableFloatStateOf(1f)
     var isPlaying by mutableStateOf(false)
@@ -90,26 +86,45 @@ class PlayerUiState {
     var positionMs by mutableLongStateOf(0L)
     var durationMs by mutableLongStateOf(0L)
     var videoSize by mutableStateOf(IntSize.Zero)
-    var showLangDialog by mutableStateOf(false)
-    var dubMode by mutableStateOf(DubMode.OFFLINE)
-    var apiKey by mutableStateOf("")
-    var apiModel by mutableStateOf("gemini-2.5-flash")
+    var expanded by mutableStateOf(false)
+    var audioOnly by mutableStateOf(false)
+    var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF)
+    var muted by mutableStateOf(false)
+    var inPip by mutableStateOf(false)
+    var dubOn by mutableStateOf(false)
+    var dubPreparing by mutableStateOf(false)
+    var dubStatus by mutableStateOf(DubStatus())
+    var dubSrc by mutableStateOf("zh")
     var packState by mutableStateOf(PackState())
+    var showDubDialog by mutableStateOf(false)
+    var showTracks by mutableIntStateOf(0) // 0 none, 1 audio, 2 subtitles
+    var showInfo by mutableStateOf(false)
     fun touch() { interaction++ }
 }
 
 interface PlayerActions {
     fun back()
     fun toggleDecoder()
-    fun setDubbing(on: Boolean)
-    fun applyLanguages(src: String, tgt: String)
     fun seekTo(ms: Long)
     fun seekBy(ms: Long)
-    fun saveDubSettings(mode: DubMode, apiKey: String, model: String)
-    fun downloadPack(src: String, tgt: String)
+    fun cycleSpeed()
+    fun screenshot()
+    fun rotate()
+    fun toggleAudioOnly()
+    fun enterPip()
+    fun cycleRepeat()
+    fun toggleMute()
+    fun toggleDub()
+    fun dubSkipWait()
+    fun saveDubSrc(src: String)
+    fun downloadPack(src: String)
     fun cancelDownload()
     fun isModelInstalled(lang: String): Boolean
     fun openUrl(url: String)
+    fun openTtsSettings()
+    fun clearDubCache()
+    fun isFavorite(): Boolean
+    fun toggleFavorite()
 }
 
 @OptIn(UnstableApi::class)
@@ -117,13 +132,14 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
 
     private val ui = PlayerUiState()
     private val processor = DubbingAudioProcessor()
-    private lateinit var manager: LiveDubbingManager
-    private var player by mutableStateOf<ExoPlayer?>(null)
-    private var dubJob: Job? = null
-    private var dlJob: Job? = null
+    private lateinit var dub: DubController
     private lateinit var packs: OfflinePackManager
-    private val prefs by lazy { getSharedPreferences("pj_player", MODE_PRIVATE) }
-    @Volatile private var holdingForDub = false
+    private var player by mutableStateOf<ExoPlayer?>(null)
+    private var items: List<MediaItem> = emptyList()
+    private var dubWasPlaying = false
+    private var pendingAutoDub = false
+    private var dlJob: Job? = null
+    private var tickJob: Job? = null
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) { finish(); return@registerForActivityResult }
@@ -133,6 +149,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Prefs.init(this)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (Build.VERSION.SDK_INT >= 28) {
@@ -142,40 +159,43 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         }
         hideSystemBars()
 
-        manager = LiveDubbingManager(applicationContext, lifecycleScope)
+        dub = DubController(applicationContext, lifecycleScope)
         packs = OfflinePackManager(applicationContext)
+        ui.softwareDecoder = Prefs.softwareDecoder
+        ui.dubSrc = Prefs.dubSrc
+        pendingAutoDub = intent?.getBooleanExtra("autodub", false) == true
+
         lifecycleScope.launch { packs.state.collect { ui.packState = it } }
-        ui.dubMode = runCatching { DubMode.valueOf(prefs.getString("mode", "OFFLINE")!!) }.getOrDefault(DubMode.OFFLINE)
-        ui.apiKey = prefs.getString("apiKey", "") ?: ""
-        ui.apiModel = prefs.getString("apiModel", "gemini-2.5-flash") ?: "gemini-2.5-flash"
-        ui.srcLang = prefs.getString("src", "en") ?: "en"
-        ui.tgtLang = prefs.getString("tgt", "hi") ?: "hi"
-        processor.pcmListener = DubbingAudioProcessor.PcmListener { pcm, sr -> manager.onPcm(pcm, sr) }
-        processor.flushListener = Runnable { manager.flush() }
-        lifecycleScope.launch { manager.state.collect { ui.dubState = it } }
         lifecycleScope.launch {
-            manager.error.collect { e ->
-                if (e != null) {
-                    toast(e); ui.dubOn = false; processor.duckingEnabled = false
+            dub.status.collect { st ->
+                ui.dubStatus = st
+                if (st.phase == DubPhase.ERROR) {
+                    toast(st.error ?: "Auto Dub failed"); stopDub()
+                } else if (ui.dubPreparing && st.ready) {
+                    ui.dubPreparing = false
+                    if (dubWasPlaying) player?.play()
                 }
             }
         }
 
-        setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                player?.let { VideoPlayerScreen(it, ui, this) }
-            }
-        }
+        setContent { PjTheme { player?.let { VideoPlayerScreen(it, ui, this@VideoPlayerActivity) } } }
 
         val uri = intent?.data
             ?: @Suppress("DEPRECATION") intent?.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
         if (uri != null) open(uri) else picker.launch(arrayOf("video/*"))
     }
 
-    private var items: List<MediaItem> = emptyList()
+    // ---------------------------------------------------------------- open / build
+    private fun idOf(uri: Uri?): Long = runCatching { ContentUris.parseId(uri!!) }.getOrDefault(-1L)
 
     private fun mediaItem(uri: Uri, title: String) = MediaItem.Builder().setUri(uri)
         .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build()).build()
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }.getOrNull()
 
     private fun open(uri: Uri) {
         val title = intent?.getStringExtra("title") ?: displayName(uri) ?: uri.lastPathSegment ?: "Video"
@@ -187,22 +207,36 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         } else listOf(mediaItem(uri, title))
         ui.uri = uri
         ui.title = title
+        Prefs.lastVideoId = idOf(uri)
+        val saved = if (Prefs.resume) Prefs.position(uri.toString()) else 0L
         player = buildPlayer(ui.softwareDecoder).also {
-            it.setMediaItems(items, start, 0L); it.prepare(); it.playWhenReady = true
+            it.setMediaItems(items, start, if (saved > 5_000) saved else 0L)
+            it.prepare(); it.playWhenReady = true
         }
+        startTicker()
     }
 
-    private fun displayName(uri: Uri): String? = runCatching {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
+    private fun startTicker() {
+        tickJob?.cancel()
+        tickJob = lifecycleScope.launch {
+            while (true) {
+                player?.let { p ->
+                    ui.positionMs = p.currentPosition
+                    ui.durationMs = p.duration.coerceAtLeast(0)
+                    if (ui.dubOn) {
+                        dub.tick(p.currentPosition, p.isPlaying, p.playbackParameters.speed)
+                        processor.duckingEnabled = dub.covered(p.currentPosition) // original audio -> 15 % under the dub
+                    }
+                }
+                delay(100)
+            }
         }
-    }.getOrNull()
+    }
 
     private fun buildPlayer(software: Boolean): ExoPlayer {
         val selector = MediaCodecSelector { mime, secure, tunneling ->
             val infos = MediaCodecUtil.getDecoderInfos(mime, secure, tunneling)
-            if (software) infos.sortedBy { it.hardwareAccelerated } // software codecs first
-            else infos.sortedByDescending { it.hardwareAccelerated }
+            if (software) infos.sortedBy { it.hardwareAccelerated } else infos.sortedByDescending { it.hardwareAccelerated }
         }
         val factory = DubbingRenderersFactory(this, processor).apply {
             setMediaCodecSelector(selector)
@@ -214,47 +248,47 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
             .build()
             .also { p ->
                 p.setPlaybackSpeed(ui.speed)
+                p.repeatMode = ui.repeat
+                p.volume = if (ui.muted) 0f else 1f
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, ui.audioOnly).build()
                 p.addListener(object : Player.Listener {
-                    override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        ui.isPlaying = isPlaying
-                        if (!ui.dubOn || holdingForDub) return
-                        if (isPlaying) manager.resume() else manager.pause() // pause/buffer => stop TTS
-                    }
-                    override fun onPositionDiscontinuity(
-                        oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int,
-                    ) {
-                        if (reason == Player.DISCONTINUITY_REASON_SEEK ||
-                            reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
-                        ) manager.flush()
-                    }
+                    override fun onIsPlayingChanged(isPlaying: Boolean) { ui.isPlaying = isPlaying }
                     override fun onPlaybackStateChanged(state: Int) {
                         ui.buffering = state == Player.STATE_BUFFERING
+                        if (state == Player.STATE_READY && pendingAutoDub) { pendingAutoDub = false; toggleDub() }
+                    }
+                    override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                        if (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) dub.flush()
                     }
                     override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                        saveProgress()
                         item?.mediaMetadata?.title?.toString()?.let { ui.title = it }
-                        item?.localConfiguration?.uri?.let { ui.uri = it }
-                        if (ui.dubOn) manager.flush()
+                        item?.localConfiguration?.uri?.let { ui.uri = it; Prefs.lastVideoId = idOf(it) }
+                        if (ui.dubOn) { stopDub(); toast("Auto Dub turned off for the next video") }
                     }
-                    override fun onVideoSizeChanged(v: VideoSize) {
-                        ui.videoSize = IntSize(v.width, v.height)
-                    }
+                    override fun onVideoSizeChanged(v: VideoSize) { ui.videoSize = IntSize(v.width, v.height) }
                     override fun onPlayerError(error: PlaybackException) {
-                        if (!ui.softwareDecoder && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) {
-                            toggleDecoder()
-                        } else toast("Playback error: ${error.errorCodeName}")
+                        if (!ui.softwareDecoder && error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED) toggleDecoder()
+                        else toast("Playback error: ${error.errorCodeName}")
                     }
                 })
             }
     }
 
-    // ---------------- PlayerActions ----------------
+    private fun saveProgress() {
+        val p = player ?: return
+        val u = ui.uri ?: return
+        val dur = p.duration
+        Prefs.setPosition(u.toString(), if (dur > 0 && p.currentPosition > dur - 5_000) 0L else p.currentPosition)
+    }
+
+    // ---------------------------------------------------------------- PlayerActions
     override fun back() = finish()
 
     override fun toggleDecoder() {
         val old = player ?: return
-        val pos = old.currentPosition
-        val play = old.playWhenReady
-        val idx = old.currentMediaItemIndex
+        val pos = old.currentPosition; val play = old.playWhenReady; val idx = old.currentMediaItemIndex
         ui.softwareDecoder = !ui.softwareDecoder
         old.release()
         player = buildPlayer(ui.softwareDecoder).also {
@@ -269,97 +303,157 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         p.seekTo((p.currentPosition + ms).coerceIn(0, if (p.duration > 0) p.duration else Long.MAX_VALUE))
     }
 
-    override fun applyLanguages(src: String, tgt: String) {
-        ui.srcLang = src; ui.tgtLang = tgt
-        prefs.edit().putString("src", src).putString("tgt", tgt).apply()
-        if (ui.dubOn) setDubbing(true) // restart with new pair
+    override fun cycleSpeed() {
+        val all = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        ui.speed = all[(all.indexOf(ui.speed).let { if (it < 0) 2 else it } + 1) % all.size]
+        player?.setPlaybackSpeed(ui.speed)
     }
 
-    override fun setDubbing(on: Boolean) {
-        dubJob?.cancel()
-        if (!on) {
-            holdingForDub = false
-            ui.dubOn = false
-            processor.duckingEnabled = false
-            manager.disable()
-            return
+    override fun screenshot() {
+        val u = ui.uri ?: return
+        val pos = ui.positionMs
+        if (Build.VERSION.SDK_INT < 29) { toast("Screenshot needs Android 10+"); return }
+        lifecycleScope.launch(Dispatchers.IO) {
+            val r = MediaMetadataRetriever()
+            val ok = try {
+                if (u.scheme == "http" || u.scheme == "https") r.setDataSource(u.toString(), emptyMap()) else r.setDataSource(this@VideoPlayerActivity, u)
+                val bmp = r.getFrameAtTime(pos * 1000, MediaMetadataRetriever.OPTION_CLOSEST)
+                if (bmp == null) false else {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, "PJ_${System.currentTimeMillis()}.jpg")
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/PJ Player")
+                    }
+                    val out = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                    if (out == null) false else {
+                        contentResolver.openOutputStream(out)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                        true
+                    }
+                }
+            } catch (_: Throwable) { false } finally { runCatching { r.release() } }
+            withContext(Dispatchers.Main) { toast(if (ok) "Screenshot saved to Pictures/PJ Player" else "Couldn't capture this frame") }
         }
-        if (ui.dubMode == DubMode.ONLINE && ui.apiKey.isBlank()) {
-            toast("Enter your API key first"); ui.dubOn = false; ui.showLangDialog = true; return
-        }
-        if (ui.dubMode == DubMode.OFFLINE && !packs.isInstalled(ui.srcLang)) {
-            toast("Download the offline pack first"); ui.dubOn = false; ui.showLangDialog = true; return
-        }
+    }
+
+    override fun rotate() {
+        requestedOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    override fun toggleAudioOnly() {
         val p = player ?: return
-        ui.dubOn = true
-        dubJob = lifecycleScope.launch {
-            val wasPlaying = p.playWhenReady
-            holdingForDub = true
-            try {
-                p.pause()
-                processor.duckingEnabled = true
-                manager.enable(ui.srcLang, ui.tgtLang, ui.dubMode, ui.apiKey, ui.apiModel)
-                delay(2000) // 2.0 s sync hold while models/TTS spin up
-                withTimeoutOrNull(4000) { manager.state.first { it != LiveDubbingManager.State.STARTING } }
-            } finally {
-                holdingForDub = false
-            }
-            if (manager.state.value == LiveDubbingManager.State.ERROR) {
-                ui.dubOn = false; processor.duckingEnabled = false
-            }
-            if (wasPlaying) p.play()
+        ui.audioOnly = !ui.audioOnly
+        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, ui.audioOnly).build()
+        toast(if (ui.audioOnly) "Audio only" else "Video on")
+    }
+
+    override fun enterPip() {
+        if (Build.VERSION.SDK_INT < 26 || !packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            toast("Pop-up play isn't supported on this device"); return
+        }
+        val v = ui.videoSize
+        val ratio = if (v.width > 0 && v.height > 0) (v.width.toFloat() / v.height).coerceIn(0.42f, 2.39f) else 16f / 9f
+        runCatching {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational((ratio * 1000).toInt(), 1000)).build())
         }
     }
 
-    override fun saveDubSettings(mode: DubMode, apiKey: String, model: String) {
-        ui.dubMode = mode; ui.apiKey = apiKey; ui.apiModel = model.ifBlank { "gemini-2.5-flash" }
-        // NOTE: for release builds consider EncryptedSharedPreferences for the API key.
-        prefs.edit().putString("mode", mode.name).putString("apiKey", apiKey).putString("apiModel", ui.apiModel).apply()
+    override fun cycleRepeat() {
+        ui.repeat = when (ui.repeat) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        player?.repeatMode = ui.repeat
     }
-    override fun downloadPack(src: String, tgt: String) {
-        dlJob?.cancel(); dlJob = lifecycleScope.launch { packs.download(src, tgt) }
+
+    override fun toggleMute() { ui.muted = !ui.muted; player?.volume = if (ui.muted) 0f else 1f }
+
+    override fun toggleDub() {
+        if (ui.dubOn) { stopDub(); return }
+        val p = player ?: return
+        if (!packs.isInstalled(ui.dubSrc)) {
+            toast("Download the offline dubbing pack first"); ui.showDubDialog = true; return
+        }
+        val dur = p.duration
+        if (dur <= 0 || dur == C.TIME_UNSET) { toast("Video isn't ready yet"); return }
+        val u = ui.uri ?: return
+        dubWasPlaying = p.playWhenReady
+        ui.dubOn = true; ui.dubPreparing = true
+        p.pause()
+        dub.enable(u, dur, p.currentPosition, ui.dubSrc)
     }
+
+    private fun stopDub() {
+        dub.disable()
+        ui.dubOn = false; ui.dubPreparing = false
+        processor.duckingEnabled = false
+    }
+
+    override fun dubSkipWait() {
+        ui.dubPreparing = false
+        if (dubWasPlaying) player?.play()
+    }
+
+    override fun saveDubSrc(src: String) { ui.dubSrc = src; Prefs.dubSrc = src }
+    override fun downloadPack(src: String) { dlJob?.cancel(); dlJob = lifecycleScope.launch { packs.download(src, "hi") } }
     override fun cancelDownload() { dlJob?.cancel() }
     override fun isModelInstalled(lang: String) = packs.isInstalled(lang)
-    override fun openUrl(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    override fun openUrl(url: String) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+    override fun openTtsSettings() {
+        runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
+            .onFailure { runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+    }
+    override fun clearDubCache() {
+        File(cacheDir, "dub").deleteRecursively(); toast("Dub cache cleared")
+    }
+    override fun isFavorite() = idOf(ui.uri).let { it >= 0 && it in Prefs.favorites }
+    override fun toggleFavorite() {
+        val id = idOf(ui.uri)
+        if (id < 0) toast("Only videos from your library can be favorited")
+        else toast(if (Prefs.toggleFavorite(id)) "Added to favorites" else "Removed from favorites")
     }
 
-    // ---------------- lifecycle ----------------
+    // ---------------------------------------------------------------- lifecycle
     private fun hideSystemBars() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus); if (hasFocus) hideSystemBars()
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) hideSystemBars() }
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Prefs.popupPlay && player?.isPlaying == true) enterPip()
     }
-    override fun onStop() { super.onStop(); player?.pause() }
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        ui.inPip = isInPictureInPictureMode
+    }
+    override fun onStop() {
+        super.onStop()
+        saveProgress()
+        if (!ui.inPip) player?.pause()
+    }
     override fun onDestroy() {
-        manager.disable(); player?.release(); player = null; super.onDestroy()
+        tickJob?.cancel(); dub.disable(); player?.release(); player = null; super.onDestroy()
     }
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 }
 
 // =====================================================================================
-// Compose UI
+// Compose UI — MX-style layout
 // =====================================================================================
+private fun speedLabel(s: Float) = (if (s % 1f == 0f) s.toInt().toString() else s.toString()) + "X"
+
 @OptIn(UnstableApi::class)
 @Composable
 fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActions) {
     var pinch by remember { mutableFloatStateOf(1f) }
     var container by remember { mutableStateOf(IntSize.Zero) }
+    val ctx = LocalContext.current
 
-    // Poll position.
-    LaunchedEffect(player) {
-        while (true) {
-            ui.positionMs = player.currentPosition
-            ui.durationMs = player.duration.coerceAtLeast(0)
-            delay(250)
-        }
-    }
-    // Auto-hide controls / unlock icon.
     LaunchedEffect(ui.controlsVisible, ui.isPlaying, ui.interaction) {
         if (ui.controlsVisible && ui.isPlaying) { delay(4000); ui.controlsVisible = false }
     }
@@ -367,7 +461,6 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
         if (ui.unlockVisible) { delay(3000); ui.unlockVisible = false }
     }
 
-    // 100% native-pixel scale when fitted.
     val nativeScale = remember(ui.videoSize, container) {
         val v = ui.videoSize
         if (v.width == 0 || container.width == 0) 1f
@@ -378,11 +471,10 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
     val liveScale = baseScale * animatedPinch.coerceIn(0.5f, 4f)
 
     Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { container = it }) {
-
         AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = liveScale; scaleY = liveScale },
-            factory = { ctx ->
-                PlayerView(ctx).apply {
+            factory = { c ->
+                PlayerView(c).apply {
                     useController = false
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     setKeepContentOnPlayerReset(true)
@@ -398,289 +490,294 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
             },
         )
 
-        MxPlayerGestureOverlay(
+        if (!ui.inPip) MxPlayerGestureOverlay(
             locked = ui.locked,
             videoScale = ui.scale,
             positionMs = { player.currentPosition },
             durationMs = { player.duration.coerceAtLeast(0) },
             onSeekTo = { actions.seekTo(it); ui.touch() },
             onTap = {
-                if (ui.locked) { ui.unlockVisible = !ui.unlockVisible; ui.touch() }
-                else { ui.controlsVisible = !ui.controlsVisible; ui.touch() }
+                if (ui.locked) ui.unlockVisible = !ui.unlockVisible else ui.controlsVisible = !ui.controlsVisible
+                ui.touch()
             },
             onDoubleTapSeek = { fwd -> actions.seekBy(if (fwd) 10_000 else -10_000) },
             onPinchProgress = { pinch = it },
             onScaleChange = { ui.scale = it },
         )
 
-        // ---- Controls ----
-        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {
-            TopBar(ui, actions)
-        }
-        AnimatedVisibility(ui.controlsVisible && !ui.locked, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
-            BottomBar(player, ui, actions)
-        }
+        if (ui.audioOnly) Icon(Icons.Default.Headphones, null, Modifier.align(Alignment.Center).size(96.dp), tint = Color.White.copy(alpha = 0.3f))
 
         AnimatedVisibility(
-            ui.controlsVisible && !ui.locked && !ui.buffering, Modifier.align(Alignment.Center),
-            enter = fadeIn(), exit = fadeOut(),
-        ) { CenterControls(player, ui, actions) }
-        if (ui.buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Pj.accent)
+            ui.controlsVisible && !ui.locked && !ui.inPip, Modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut(),
+        ) { ControlsLayer(player, ui, actions) }
 
-        // Locked: only an unlock icon, top-left.
-        AnimatedVisibility(ui.locked && ui.unlockVisible, Modifier.align(Alignment.TopStart).padding(24.dp)) {
-            IconButton(
-                onClick = { ui.locked = false; ui.unlockVisible = false; ui.controlsVisible = true; ui.touch() },
-                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.6f)),
+        if (ui.buffering && !ui.inPip) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Pj.blue)
+
+        AnimatedVisibility(ui.locked && ui.unlockVisible, Modifier.align(Alignment.BottomStart).padding(24.dp)) {
+            Box(
+                Modifier.size(52.dp).clip(CircleShape).background(Pj.circle)
+                    .clickable { ui.locked = false; ui.unlockVisible = false; ui.controlsVisible = true; ui.touch() },
+                Alignment.Center,
             ) { Icon(Icons.Default.LockOpen, "Unlock", tint = Color.White) }
         }
 
-        // Dub sync indicator
-        if (ui.dubState == LiveDubbingManager.State.STARTING) {
-            Row(
-                Modifier.align(Alignment.TopCenter).padding(top = 84.dp).clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.7f)).padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        if (ui.dubPreparing) {
+            Column(
+                Modifier.align(Alignment.Center).clip(RoundedCornerShape(22.dp)).background(Color(0xEE101419)).padding(24.dp).widthIn(max = 360.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Color.White)
-                Text("Syncing auto dub…", color = Color.White)
+                Text("Preparing Hindi dub", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text(ui.dubStatus.message.ifEmpty { "Starting…" }, fontSize = 13.sp, color = Pj.dim, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                LinearProgressIndicator(progress = { ui.dubStatus.prepProgress }, modifier = Modifier.fillMaxWidth(), color = Pj.blue)
+                Row(Modifier.padding(top = 8.dp)) {
+                    TextButton({ actions.dubSkipWait() }) { Text("Play without waiting") }
+                    TextButton({ actions.toggleDub() }) { Text("Cancel") }
+                }
             }
         }
 
-        if (ui.showLangDialog) LanguageDialog(ui, actions)
-    }
-}
-
-private object Pj {
-    val accent = Color(0xFF22D3EE)
-    val accent2 = Color(0xFF6366F1)
-    val glass = Color(0xA00B0F14)
-    val dim = Color(0xB3FFFFFF)
-    val brand get() = Brush.linearGradient(listOf(accent, accent2))
-}
-
-@Composable
-private fun GlassButton(icon: ImageVector, desc: String, size: Dp = 40.dp, iconSize: Dp = 22.dp, onClick: () -> Unit) {
-    Box(Modifier.size(size).clip(CircleShape).background(Pj.glass).clickable(onClick = onClick), Alignment.Center) {
-        Icon(icon, desc, tint = Color.White, modifier = Modifier.size(iconSize))
-    }
-}
-
-@Composable
-private fun ToolButton(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(
-        Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, label, tint = Color.White, modifier = Modifier.size(22.dp))
-        Text(label, color = Pj.dim, fontSize = 11.sp)
-    }
-}
-
-@Composable
-private fun TopBar(ui: PlayerUiState, actions: PlayerActions) {
-    Row(
-        Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.8f), Color.Transparent)))
-            .statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        GlassButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { actions.back() }
-        Column(Modifier.weight(1f)) {
-            Text(ui.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val res = if (ui.videoSize.height > 0) "${ui.videoSize.height}p  •  " else ""
-            Text("$res${if (ui.softwareDecoder) "Software" else "Hardware"} decoder", color = Pj.dim, fontSize = 11.sp)
-        }
-        Text(
-            if (ui.softwareDecoder) "SW" else "HW", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Pj.glass)
-                .clickable { actions.toggleDecoder(); ui.touch() }.padding(horizontal = 10.dp, vertical = 8.dp),
-        )
-        val on = ui.dubOn
-        Row(
-            Modifier.clip(RoundedCornerShape(50))
-                .background(if (on) Pj.brand else Brush.linearGradient(listOf(Pj.glass, Pj.glass)))
-                .clickable { actions.setDubbing(!ui.dubOn); ui.touch() }.padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
-            Text("Auto Dub", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Text(
-            "${ui.srcLang.uppercase()} → ${ui.tgtLang.uppercase()}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Pj.glass)
-                .clickable { ui.showLangDialog = true; ui.touch() }.padding(horizontal = 10.dp, vertical = 8.dp),
+        if (ui.showDubDialog) DubDialog(ui, actions)
+        if (ui.showTracks != 0) TrackDialog(player, if (ui.showTracks == 1) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT) { ui.showTracks = 0 }
+        if (ui.showInfo) AlertDialog(
+            onDismissRequest = { ui.showInfo = false },
+            title = { Text(ui.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Text(
+                    "Resolution: ${ui.videoSize.width}×${ui.videoSize.height}\nDuration: ${fmtDur(ui.durationMs)}\n" +
+                        "Decoder: ${if (ui.softwareDecoder) "Software" else "Hardware"}\nSpeed: ${speedLabel(ui.speed)}"
+                )
+            },
+            confirmButton = { TextButton({ ui.showInfo = false }) { Text("Close") } },
         )
     }
 }
 
 @Composable
-private fun CenterControls(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActions) {
-    Row(horizontalArrangement = Arrangement.spacedBy(26.dp), verticalAlignment = Alignment.CenterVertically) {
-        GlassButton(Icons.Default.Replay10, "Back 10 seconds", 52.dp, 28.dp) { actions.seekBy(-10_000); ui.touch() }
-        GlassButton(Icons.Default.SkipPrevious, "Previous", 52.dp, 28.dp) { player.seekToPrevious(); ui.touch() }
-        Box(
-            Modifier.size(78.dp).clip(CircleShape).background(Pj.brand)
-                .clickable { if (player.isPlaying) player.pause() else player.play(); ui.touch() },
-            Alignment.Center,
-        ) {
-            Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", tint = Color.White, modifier = Modifier.size(46.dp))
-        }
-        GlassButton(Icons.Default.SkipNext, "Next", 52.dp, 28.dp) { player.seekToNext(); ui.touch() }
-        GlassButton(Icons.Default.Forward10, "Forward 10 seconds", 52.dp, 28.dp) { actions.seekBy(10_000); ui.touch() }
-    }
+private fun RoundBtn(icon: ImageVector, desc: String, active: Boolean = false, size: Dp = 52.dp, onClick: () -> Unit) {
+    Box(
+        Modifier.size(size).clip(CircleShape).background(if (active) Pj.blue else Pj.circle).clickable(onClick = onClick),
+        Alignment.Center,
+    ) { Icon(icon, desc, tint = Color.White, modifier = Modifier.size(size * 0.48f)) }
 }
 
 @Composable
-private fun BottomBar(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActions) {
+private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActions) {
+    val ctx = LocalContext.current
+    var menu by remember { mutableStateOf(false) }
     var scrub by remember { mutableStateOf<Float?>(null) }
     val dur = ui.durationMs
     val frac = if (dur > 0) (ui.positionMs.toFloat() / dur).coerceIn(0f, 1f) else 0f
     val scrubMs = scrub?.let { (it * dur).toLong() }
     val thumb = rememberThumbnail(ui.uri, scrubMs)
-    var speedMenu by remember { mutableStateOf(false) }
 
-    Column(
-        Modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
-            .navigationBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp)
+    Box(
+        Modifier.fillMaxSize().background(
+            Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent, Color.Transparent, Color.Black.copy(alpha = 0.65f)))
+        )
     ) {
-        // Scrub preview bubble
-        BoxWithConstraints(Modifier.fillMaxWidth().height(if (scrub != null) 104.dp else 0.dp)) {
-            if (scrub != null) {
-                val bubbleW = 132.dp
-                Column(
-                    Modifier.offset(x = (maxWidth - bubbleW) * scrub!!.coerceIn(0f, 1f)).width(bubbleW),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    thumb?.let {
-                        Image(it.asImageBitmap(), null, Modifier.width(bubbleW).height(74.dp).clip(RoundedCornerShape(10.dp)))
+        // ---- top ----
+        Column(Modifier.align(Alignment.TopStart).fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton({ actions.back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White) }
+                Text(
+                    ui.title.uppercase(), fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 8.dp),
+                )
+                IconButton({ ui.showTracks = 1; ui.touch() }) { Icon(Icons.Default.MusicNote, "Audio track", tint = Color.White) }
+                IconButton({ ui.showTracks = 2; ui.touch() }) { Icon(Icons.Default.Subtitles, "Subtitles", tint = Color.White) }
+                Text(
+                    if (ui.softwareDecoder) "SW" else "HW", fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { actions.toggleDecoder(); ui.touch() }.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = Color.White) }
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem(text = { Text("Auto Dub settings") }, onClick = { menu = false; ui.showDubDialog = true })
+                        DropdownMenuItem(
+                            text = { Text(if (actions.isFavorite()) "Remove from favorites" else "Add to favorites") },
+                            onClick = { menu = false; actions.toggleFavorite() },
+                        )
+                        DropdownMenuItem(text = { Text("Video info") }, onClick = { menu = false; ui.showInfo = true })
                     }
-                    Text(formatTime(scrubMs ?: 0), color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(start = 8.dp)) {
+                RoundBtn(Icons.Default.Translate, "Auto Dub", active = ui.dubOn) {
+                    if (ui.dubOn) actions.toggleDub() else ui.showDubDialog = true; ui.touch()
+                }
+                Box(
+                    Modifier.size(52.dp).clip(CircleShape).background(Pj.circle).clickable { actions.cycleSpeed(); ui.touch() },
+                    Alignment.Center,
+                ) { Text(speedLabel(ui.speed), fontSize = 17.sp, fontWeight = FontWeight.Bold) }
+                RoundBtn(Icons.Default.CameraAlt, "Screenshot") { actions.screenshot() }
+                RoundBtn(Icons.Default.Headphones, "Audio only", active = ui.audioOnly) { actions.toggleAudioOnly(); ui.touch() }
+                RoundBtn(Icons.Default.ScreenRotation, "Rotate") { actions.rotate() }
+                RoundBtn(if (ui.expanded) Icons.Default.ChevronLeft else Icons.Default.ChevronRight, "More", size = 40.dp) {
+                    ui.expanded = !ui.expanded; ui.touch()
+                }
+                if (ui.expanded) {
+                    RoundBtn(
+                        if (ui.repeat == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat, "Repeat",
+                        active = ui.repeat != Player.REPEAT_MODE_OFF,
+                    ) { actions.cycleRepeat(); ui.touch() }
+                    RoundBtn(if (ui.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Mute", active = ui.muted) { actions.toggleMute(); ui.touch() }
+                    RoundBtn(Icons.Default.Tune, "Auto Dub settings") { ui.showDubDialog = true }
+                }
+                if (ui.dubOn && !ui.dubPreparing) {
+                    Text(
+                        if (ui.dubStatus.phase == DubPhase.COMPLETE) "Dub 100%" else "Dub ${ui.dubStatus.percent}%",
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(Pj.circle).padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
             }
         }
-        Column(Modifier.clip(RoundedCornerShape(24.dp)).background(Pj.glass).padding(horizontal = 18.dp, vertical = 8.dp)) {
+
+        // ---- bottom ----
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 24.dp, vertical = 8.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth().height(if (scrub != null) 104.dp else 0.dp)) {
+                if (scrub != null) {
+                    val bw = 132.dp
+                    Column(Modifier.offset(x = (maxWidth - bw) * scrub!!.coerceIn(0f, 1f)).width(bw), horizontalAlignment = Alignment.CenterHorizontally) {
+                        thumb?.let { Image(it.asImageBitmap(), null, Modifier.width(bw).height(74.dp).clip(RoundedCornerShape(10.dp))) }
+                        Text(formatTime(scrubMs ?: 0), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(formatTime(scrubMs ?: ui.positionMs), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(formatTime(scrubMs ?: ui.positionMs).removePrefix("00:"), fontSize = 16.sp)
                 Slider(
                     value = scrub ?: frac,
                     onValueChange = { scrub = it; ui.touch() },
                     onValueChangeFinished = { scrub?.let { actions.seekTo((it * dur).toLong()) }; scrub = null },
-                    colors = SliderDefaults.colors(
-                        thumbColor = Pj.accent, activeTrackColor = Pj.accent,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                    ),
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    colors = SliderDefaults.colors(thumbColor = Pj.blue, activeTrackColor = Pj.blue, inactiveTrackColor = Color.White.copy(alpha = 0.3f)),
+                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 )
-                Text(formatTime(dur), color = Pj.dim, fontSize = 12.sp)
+                Text(formatTime(dur).removePrefix("00:"), fontSize = 16.sp)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                ToolButton(Icons.Default.Lock, "Lock") { ui.locked = true; ui.unlockVisible = true; ui.controlsVisible = false; ui.touch() }
-                ToolButton(Icons.Default.AspectRatio, ui.scale.label) {
-                    val all = VideoScale.entries
-                    ui.scale = all[(all.indexOf(ui.scale) + 1) % all.size]; ui.touch()
-                }
-                Box {
-                    ToolButton(Icons.Default.Speed, "${ui.speed}x") { speedMenu = true; ui.touch() }
-                    DropdownMenu(speedMenu, { speedMenu = false }) {
-                        listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sp ->
-                            DropdownMenuItem(
-                                text = { Text("${sp}x") },
-                                onClick = { ui.speed = sp; player.setPlaybackSpeed(sp); speedMenu = false },
-                            )
-                        }
+            Box(Modifier.fillMaxWidth()) {
+                IconButton(
+                    { ui.locked = true; ui.unlockVisible = true; ui.controlsVisible = false; ui.touch() },
+                    Modifier.align(Alignment.CenterStart),
+                ) { Icon(Icons.Default.Lock, "Lock", tint = Color.White, modifier = Modifier.size(30.dp)) }
+                Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(40.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton({ player.seekToPrevious(); ui.touch() }, Modifier.size(52.dp)) { Icon(Icons.Default.SkipPrevious, "Previous", tint = Color.White, modifier = Modifier.size(38.dp)) }
+                    IconButton({ if (player.isPlaying) player.pause() else player.play(); ui.touch() }, Modifier.size(64.dp)) {
+                        Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", tint = Color.White, modifier = Modifier.size(56.dp))
                     }
+                    IconButton({ player.seekToNext(); ui.touch() }, Modifier.size(52.dp)) { Icon(Icons.Default.SkipNext, "Next", tint = Color.White, modifier = Modifier.size(38.dp)) }
                 }
-                ToolButton(Icons.Default.Tune, "Dub setup") { ui.showLangDialog = true; ui.touch() }
+                Row(Modifier.align(Alignment.CenterEnd), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    IconButton({
+                        val all = VideoScale.entries
+                        ui.scale = all[(all.indexOf(ui.scale) + 1) % all.size]; ui.touch()
+                        Toast.makeText(ctx, ui.scale.label, Toast.LENGTH_SHORT).show()
+                    }) { Icon(Icons.Default.AspectRatio, "Aspect", tint = Color.White, modifier = Modifier.size(30.dp)) }
+                    IconButton({ actions.enterPip() }) { Icon(Icons.Default.PictureInPictureAlt, "Pop-up play", tint = Color.White, modifier = Modifier.size(30.dp)) }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LanguageDialog(ui: PlayerUiState, actions: PlayerActions) {
-    var mode by remember { mutableStateOf(ui.dubMode) }
-    var src by remember { mutableStateOf(ui.srcLang) }
-    var tgt by remember { mutableStateOf(ui.tgtLang) }
-    var key by remember { mutableStateOf(ui.apiKey) }
-    var model by remember { mutableStateOf(ui.apiModel) }
-
-    val srcLangs = if (mode == DubMode.OFFLINE) DUB_LANGS.filter { it.code in VOSK_MODELS } else DUB_LANGS
-    val srcSel = if (srcLangs.any { it.code == src }) src else srcLangs.first().code
+private fun DubDialog(ui: PlayerUiState, actions: PlayerActions) {
+    var src by remember { mutableStateOf(ui.dubSrc) }
     val pack = ui.packState
-    val installed = remember(srcSel, pack) { actions.isModelInstalled(srcSel) }
-
+    val installed = remember(src, pack) { actions.isModelInstalled(src) }
     AlertDialog(
-        onDismissRequest = { ui.showLangDialog = false },
-        title = { Text("Auto Dub") },
+        onDismissRequest = { ui.showDubDialog = false },
+        title = { Text("Auto Dub → Hindi") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Fully offline. Dubs Chinese, Japanese or Korean speech into Hindi with separate male and female voices. " +
+                        "The first ~2½ minutes are dubbed first; the rest keeps dubbing in the background and stays in sync with the video.",
+                    fontSize = 13.sp, color = Pj.dim,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(mode == DubMode.OFFLINE, { mode = DubMode.OFFLINE }, { Text("Offline (free)") })
-                    FilterChip(mode == DubMode.ONLINE, { mode = DubMode.ONLINE }, { Text("Online API") })
+                    listOf("zh" to "中文", "ja" to "日本語", "ko" to "한국어").forEach { (c, l) ->
+                        FilterChip(src == c, { src = c; actions.saveDubSrc(c) }, { Text(l) })
+                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    LangColumn("Video language", srcLangs, srcSel, Modifier.weight(1f)) { src = it }
-                    LangColumn("Dub into", DUB_LANGS, tgt, Modifier.weight(1f)) { tgt = it }
-                }
-                if (mode == DubMode.ONLINE) {
-                    OutlinedTextField(key, { key = it }, label = { Text("Gemini API key") }, singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(model, { model = it }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    TextButton({ actions.openUrl("https://aistudio.google.com/apikey") }) { Text("Get a free API key") }
+                Text(
+                    if (installed) "✓ Offline pack installed" else "Offline pack not installed (speech model ~50 MB + translation models)",
+                    color = if (installed) Color(0xFF66BB6A) else MaterialTheme.colorScheme.error, fontSize = 14.sp,
+                )
+                if (pack.running) {
+                    LinearProgressIndicator(progress = { pack.progress }, modifier = Modifier.fillMaxWidth())
+                    Text(pack.label, fontSize = 12.sp)
+                    TextButton({ actions.cancelDownload() }) { Text("Cancel download") }
                 } else {
-                    Text(
-                        if (installed) "✓ Speech model installed" else "Speech model not installed (~50 MB)",
-                        color = if (installed) Color(0xFF66BB6A) else MaterialTheme.colorScheme.error,
-                    )
-                    if (pack.running) {
-                        LinearProgressIndicator(progress = { pack.progress }, modifier = Modifier.fillMaxWidth())
-                        Text(pack.label, fontSize = 12.sp)
-                        TextButton({ actions.cancelDownload() }) { Text("Cancel download") }
-                    } else {
-                        Button({ actions.downloadPack(srcSel, tgt) }, Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp))
-                            Text(if (installed) "Download translation models" else "Download offline pack")
-                        }
-                        pack.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
-                        if (pack.label.isNotEmpty() && pack.error == null) Text(pack.label, fontSize = 12.sp)
+                    Button({ actions.downloadPack(src) }, Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp))
+                        Text(if (installed) "Update translation models" else "Download offline pack")
                     }
-                    Row {
-                        TextButton({ actions.openUrl(voskModelUrl(srcSel)) }) { Text("Direct link (.zip)") }
-                        TextButton({ actions.openUrl(VOSK_MODELS_PAGE) }) { Text("All models") }
-                    }
+                    pack.error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp) }
+                    if (pack.label.isNotEmpty() && pack.error == null) Text(pack.label, fontSize = 12.sp)
                 }
+                Row {
+                    TextButton({ actions.openUrl(voskModelUrl(src)) }) { Text("Direct link (.zip)") }
+                    TextButton({ actions.openUrl(VOSK_MODELS_PAGE) }) { Text("All models") }
+                }
+                TextButton({ actions.openTtsSettings() }) { Text("Hindi voice settings") }
+                TextButton({ actions.clearDubCache() }) { Text("Clear dub cache") }
             }
         },
         confirmButton = {
-            TextButton({
-                ui.showLangDialog = false
-                actions.saveDubSettings(mode, key.trim(), model.trim())
-                actions.applyLanguages(srcSel, tgt)
-            }) { Text("Apply") }
+            Button({ ui.showDubDialog = false; actions.toggleDub() }) { Text(if (ui.dubOn) "Turn off" else "Turn on") }
         },
-        dismissButton = { TextButton({ ui.showLangDialog = false }) { Text("Cancel") } },
+        dismissButton = { TextButton({ ui.showDubDialog = false }) { Text("Close") } },
     )
 }
 
 @Composable
-private fun LangColumn(label: String, langs: List<Lang>, selected: String, modifier: Modifier, onPick: (String) -> Unit) {
-    Column(modifier) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-        Column(Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-            langs.forEach { l ->
-                Row(Modifier.fillMaxWidth().clickable { onPick(l.code) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(l.code == selected, { onPick(l.code) })
-                    Text(l.name, fontSize = 14.sp)
+private fun TrackDialog(player: ExoPlayer, type: Int, onDismiss: () -> Unit) {
+    val groups = player.currentTracks.groups.filter { it.type == type }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (type == C.TRACK_TYPE_AUDIO) "Audio track" else "Subtitles") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (type == C.TRACK_TYPE_TEXT) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build(); onDismiss()
+                        }.padding(vertical = 10.dp),
+                    ) { Text("Off") }
+                }
+                if (groups.isEmpty()) Text("No tracks available", color = Pj.dim)
+                groups.forEach { g ->
+                    for (ti in 0 until g.length) {
+                        val f = g.getTrackFormat(ti)
+                        val lang = f.language?.let { Locale(it).displayLanguage } ?: "Track ${ti + 1}"
+                        val label = listOfNotNull(
+                            f.label ?: lang,
+                            f.channelCount.takeIf { it > 0 }?.let { "${it}ch" },
+                            f.sampleMimeType?.substringAfter('/')?.uppercase(),
+                        ).joinToString("  •  ")
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(type, false)
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, ti)).build()
+                                onDismiss()
+                            }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(g.isTrackSelected(ti), null)
+                            Text(label, modifier = Modifier.padding(start = 10.dp))
+                        }
+                    }
                 }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onDismiss) { Text("Close") } },
+    )
 }
 
-/** Debounced frame grab for local/remote files; null for streams that can't be scrubbed this way. */
+/** Debounced frame grab for the scrub preview (local files / http). */
 @Composable
 private fun rememberThumbnail(uri: Uri?, posMs: Long?): Bitmap? {
     val ctx = LocalContext.current
@@ -691,8 +788,7 @@ private fun rememberThumbnail(uri: Uri?, posMs: Long?): Bitmap? {
         bmp = withContext(Dispatchers.IO) {
             val r = MediaMetadataRetriever()
             try {
-                if (uri.scheme == "http" || uri.scheme == "https") r.setDataSource(uri.toString(), emptyMap())
-                else r.setDataSource(ctx, uri)
+                if (uri.scheme == "http" || uri.scheme == "https") r.setDataSource(uri.toString(), emptyMap()) else r.setDataSource(ctx, uri)
                 r.getFrameAtTime(posMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     ?.let { Bitmap.createScaledBitmap(it, 256, (256f * it.height / it.width).toInt().coerceAtLeast(1), true) }
             } catch (_: Throwable) { null } finally { runCatching { r.release() } }

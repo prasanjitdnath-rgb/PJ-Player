@@ -1,27 +1,25 @@
 # PJ Player
 
-MX Player-style video player (Media3 / ExoPlayer, Jetpack Compose) with **Auto Dub** — real-time AI voice dubbing.
+MX Player-style video + music player (Kotlin, Jetpack Compose, Media3) with **offline Auto Dub**.
 
-## Features
-- **Library home:** lists every local folder (internal + SD) that contains videos, with new-video badges, thumbnails, search, and playlist playback
-- Gestures: brightness (left swipe), volume (right swipe), horizontal seek, double-tap ±10 s, pinch zoom (Fit / Stretch / Crop / 100%), screen lock
-- Pro player UI: glass control panels, centered transport controls, scrub thumbnails, HW / SW decoder toggle, speed 0.5x–2.0x
-- **Auto Dub** — original audio is ducked to 15 % while the dub plays; TTS auto speeds up if the queue backs up; flushes on pause/seek
-  - **Offline (free):** Vosk STT → ML Kit on-device translation → Android TTS
-  - **Online API:** Gemini API (audio → translated text in one request) → Android TTS
+## Screens
+- **Folders** (home): every local folder containing videos, new-video badge, last-played highlight, resume button, search, list/grid
+- **Video list**: thumbnails, durations, ⋮ menu (play, Auto Dub & play, favorite, details)
+- **Player**: gestures (brightness / volume / seek / double-tap / pinch), audio & subtitle track pickers, HW/SW decoder, speed, screenshot, audio-only, rotate, repeat, mute, lock, pop-up (PiP), scrub thumbnails, resume position
+- **Music**: library tab + player (background playback with notification, waveform seek bar, sleep timer, system equalizer, queue)
+- **Hub / Settings**: Downloads, Video Playlists (favorites), Music Player, Make Videos Default, App Theme, Pop-up play, Legal, Help. Tiles marked "Coming soon": File Transfer, Private Folder, Media Manager, Local Network, Cloud Drive, Recycle Bin, Status Saver
+
+## Auto Dub (Chinese / Japanese / Korean → Hindi, offline)
+1. Player → translate button → **Download offline pack** (Vosk speech model ~50 MB + ML Kit translation models). Direct links are in the dialog: https://alphacephei.com/vosk/models
+2. Install a Hindi voice in system *Text-to-speech* settings if you don't have one.
+3. Turn Auto Dub on. The first ~2.5 min from the playhead are dubbed first (you can tap *Play without waiting*), the rest is dubbed in the background, nearest to the playhead first, and cached on disk.
+4. Dub clips are scheduled by video timestamp, so audio stays in sync through pause / seek / speed changes. Original audio is lowered to 15 % while a dubbed section plays.
+
+Male / female: sentences are tagged by pitch (median F0 < 165 Hz = male) and spoken with two different Hindi voices + pitch shift. This is a heuristic — it can mislabel deep female or high male voices, and children.
 
 ## Build
-Open in Android Studio (Ladybug+) → Run. Or push to GitHub: the included Actions workflow builds a debug APK (artifact `PJ-Player-debug-apk`).
+Open in Android Studio (Ladybug+) or push to GitHub: the Actions workflow builds a debug APK (artifact `PJ-Player-debug-apk`).
 
-## Offline pack
-Auto Dub dialog → **Offline (free)** → **Download offline pack** (Vosk speech model ~50 MB + ML Kit translation models).
-Direct model links: https://alphacephei.com/vosk/models (also available via the in-app *Direct link* button).
-Source languages with offline support: en, hi, es, fr, de, ru, pt, ja, zh. Any language can be a *dub target* if a system TTS voice is installed.
-
-## Online API
-Auto Dub dialog → **Online API** → paste a key from https://aistudio.google.com/apikey. Model id is editable (default `gemini-2.5-flash`).
-Audio is sent to Google; use Offline mode for privacy.
-
-## Notes
-- The key is stored in SharedPreferences — switch to EncryptedSharedPreferences for production.
-- Lowest latency: replace `OnlineApiDubbingEngine` with a streaming WebSocket engine (see the `StreamingApiDubbingEngine` stub).
+## Known limits
+- Dub quality depends on small offline models; background music/noise lowers recognition accuracy.
+- Screenshot needs Android 10+. PiP needs device support.
