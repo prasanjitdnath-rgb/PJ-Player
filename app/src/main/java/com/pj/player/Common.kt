@@ -46,7 +46,8 @@ object AudioRepository {
         )
         val out = ArrayList<AudioItem>()
         ctx.contentResolver.query(
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null,
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, proj, "${MediaStore.Audio.Media.DURATION} >= 3000 AND ${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND " +
+                "${MediaStore.Audio.Media.IS_NOTIFICATION} = 0 AND ${MediaStore.Audio.Media.IS_ALARM} = 0", null,
             "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
         )?.use { c ->
             while (c.moveToNext()) {
@@ -141,5 +142,14 @@ fun AudioThumb(a: AudioItem, modifier: Modifier) {
 
 @Composable
 fun HeaderIcon(icon: ImageVector, desc: String, tint: Color = Color.White, onClick: () -> Unit) {
-    IconButton(onClick) { Icon(icon, desc, tint = tint, modifier = Modifier.size(28.dp)) }
+    IconButton(onClick, Modifier.size(40.dp)) { Icon(icon, desc, tint = tint, modifier = Modifier.size(22.dp)) }
+}
+
+@Composable
+fun TypeBadge(text: String) {
+    if (text.isEmpty()) return
+    Text(
+        text.uppercase(), fontSize = 10.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = Pj.blue,
+        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(Pj.blue.copy(alpha = 0.18f)).padding(horizontal = 5.dp, vertical = 1.dp),
+    )
 }
