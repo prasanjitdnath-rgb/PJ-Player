@@ -118,7 +118,10 @@ object AudioDecoder {
             ex.selectTrack(track)
             val fmt = ex.getTrackFormat(track)
             ex.seekTo(startMs * 1000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            val c = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME)!!)
+            val audioMime = fmt.getString(MediaFormat.KEY_MIME)!!
+            val c = try { MediaCodec.createDecoderByType(audioMime) } catch (e: Exception) {
+                throw IllegalStateException("This phone can't decode the video's audio format ($audioMime) for dubbing — it plays fine only if the device supports it (DTS/AC-3 often aren't supported)")
+            }
             codec = c
             c.configure(fmt, null, null, 0); c.start()
             var sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)

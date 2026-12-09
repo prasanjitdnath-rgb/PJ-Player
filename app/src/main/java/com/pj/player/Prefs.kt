@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.security.MessageDigest
 
 object Prefs {
     private lateinit var sp: SharedPreferences
@@ -19,7 +20,8 @@ object Prefs {
         favorites = (sp.getStringSet("fav", emptySet()) ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
     }
 
-    fun setAmoled(v: Boolean) { amoled = v; sp.edit().putBoolean("amoled", v).apply() }
+    // NOTE: must not be named setAmoled(): the property above already generates that JVM setter.
+    fun updateAmoled(v: Boolean) { amoled = v; sp.edit().putBoolean("amoled", v).apply() }
 
     fun toggleFavorite(id: Long): Boolean {
         val now = if (id in favorites) favorites - id else favorites + id
@@ -52,7 +54,24 @@ object Prefs {
     var lastVideoId: Long
         get() = sp.getLong("lastVideo", -1L)
         set(v) { sp.edit().putLong("lastVideo", v).apply() }
+    var statusTree: String
+        get() = sp.getString("statusTree", "") ?: ""
+        set(v) { sp.edit().putString("statusTree", v).apply() }
 
     fun position(key: String): Long = sp.getLong("pos_${key.hashCode()}", 0L)
     fun setPosition(key: String, ms: Long) { sp.edit().putLong("pos_${key.hashCode()}", ms).apply() }
+
+    // ---- private folder PIN ----
+    private fun hashPin(p: String) =
+        MessageDigest.getInstance("SHA-256").digest(("pj-player:$p").toByteArray()).joinToString("") { "%02x".format(it) }
+    fun hasPin() = (sp.getString("pin", "") ?: "").isNotEmpty()
+    fun savePin(pin: String) { sp.edit().putString("pin", hashPin(pin)).apply() }
+    fun checkPin(pin: String) = sp.getString("pin", "") == hashPin(pin)
+
+    // ---- network stream history ----
+    fun recentUrls(): List<String> = (sp.getString("urls", "") ?: "").split('\n').filter { it.isNotBlank() }
+    fun addRecentUrl(u: String) {
+        val l = (listOf(u) + recentUrls().filter { it != u }).take(8)
+        sp.edit().putString("urls", l.joinToString("\n")).apply()
+    }
 }

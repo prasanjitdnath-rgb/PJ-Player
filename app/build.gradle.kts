@@ -42,7 +42,12 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$media3")
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
+    implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
     implementation("androidx.media3:media3-common:$media3")
+
+    // File Transfer (Wi-Fi web server) + Status Saver (folder access)
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("androidx.documentfile:documentfile:1.0.1")
 
     // Live dubbing
     implementation("com.google.mlkit:translate:17.0.3")

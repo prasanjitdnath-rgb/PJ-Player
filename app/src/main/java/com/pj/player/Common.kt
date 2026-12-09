@@ -85,10 +85,13 @@ object ThumbCache : LruCache<Long, Bitmap>(96)
 object ArtCache : LruCache<Long, Bitmap>(48)
 
 fun loadThumb(ctx: Context, v: VideoItem): Bitmap? = runCatching {
-    if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(v.uri, Size(320, 180), null)
+    if (v.uri.scheme != "file" && Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(v.uri, Size(320, 180), null)
     else {
         val r = MediaMetadataRetriever()
-        try { r.setDataSource(ctx, v.uri); r.getFrameAtTime(1_000_000) } finally { r.release() }
+        try {
+            if (v.uri.scheme == "file") r.setDataSource(v.uri.path) else r.setDataSource(ctx, v.uri)
+            r.getFrameAtTime(1_000_000)
+        } finally { r.release() }
     }
 }.getOrNull()
 

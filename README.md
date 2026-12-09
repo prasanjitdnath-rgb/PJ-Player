@@ -7,7 +7,20 @@ MX Player-style video + music player (Kotlin, Jetpack Compose, Media3) with **of
 - **Video list**: thumbnails, durations, ⋮ menu (play, Auto Dub & play, favorite, details)
 - **Player**: gestures (brightness / volume / seek / double-tap / pinch), audio & subtitle track pickers, HW/SW decoder, speed, screenshot, audio-only, rotate, repeat, mute, lock, pop-up (PiP), scrub thumbnails, resume position
 - **Music**: library tab + player (background playback with notification, waveform seek bar, sleep timer, system equalizer, queue)
-- **Hub / Settings**: Downloads, Video Playlists (favorites), Music Player, Make Videos Default, App Theme, Pop-up play, Legal, Help. Tiles marked "Coming soon": File Transfer, Private Folder, Media Manager, Local Network, Cloud Drive, Recycle Bin, Status Saver
+- **Hub / Settings**: Downloads, Video Playlists (favorites), Music Player, Make Videos Default, App Theme, Pop-up play, Legal, Help
+- **Tools** (all from the hub):
+  - *File Transfer* – Wi-Fi web server (NanoHTTPD): upload to / download from the phone in any browser, protected by a random access code
+  - *Private Folder* – PIN-protected; videos are moved into app-private storage
+  - *Media Manager* – storage overview, biggest folders / videos, dub-cache cleaner
+  - *Local Network* – play HTTP/HTTPS/HLS/DASH/RTSP addresses (SMB/FTP browsing not included)
+  - *Cloud Drive* – opens the system picker (Google Drive / Dropbox / OneDrive if installed) and plays the chosen video
+  - *Recycle Bin* – deleted videos go to the system trash (Android 11+), restore or delete forever
+  - *Status Saver* – pick WhatsApp's `.Statuses` folder once, then watch/save statuses
+- **Video ⋮ menu**: play, Auto Dub & play, favorite, share, move to Private Folder, rename, delete, details (path, resolution, container, audio/video codecs)
+- **3D View** (player ⋮ menu): Side-by-Side or Top-&-Bottom sources, shown as VR split, red/cyan anaglyph, or left/right eye only; swap eyes
+
+## MKV
+Matroska is supported by ExoPlayer's built-in extractor (multiple audio tracks, embedded subtitles, chapters ignored). Whether a file plays depends on the codecs inside: H.264/HEVC/VP9/AV1 and AAC/Opus/Vorbis/FLAC/MP3 work on most phones; DTS, AC-3/E-AC-3 audio and some HEVC profiles depend on the device. Add an FFmpeg decoder extension for Media3 to cover the rest (the factory already prefers extension decoders when present).
 
 ## Auto Dub (Chinese / Japanese / Korean → Hindi, offline)
 1. Player → translate button → **Download offline pack** (Vosk speech model ~50 MB + ML Kit translation models). Direct links are in the dialog: https://alphacephei.com/vosk/models

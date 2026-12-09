@@ -29,6 +29,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,6 +62,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.*
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
@@ -99,6 +101,10 @@ class PlayerUiState {
     var showDubDialog by mutableStateOf(false)
     var showTracks by mutableIntStateOf(0) // 0 none, 1 audio, 2 subtitles
     var showInfo by mutableStateOf(false)
+    var stereoFormat by mutableIntStateOf(Stereo.OFF)
+    var stereoOutput by mutableIntStateOf(Stereo.VR)
+    var stereoSwap by mutableStateOf(false)
+    var showStereo by mutableStateOf(false)
     fun touch() { interaction++ }
 }
 
@@ -241,6 +247,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         val factory = DubbingRenderersFactory(this, processor).apply {
             setMediaCodecSelector(selector)
             setEnableDecoderFallback(true)
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER) // uses an FFmpeg extension if one is added
         }
         return ExoPlayer.Builder(this, factory)
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -471,7 +478,9 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
     val liveScale = baseScale * animatedPinch.coerceIn(0.5f, 4f)
 
     Box(Modifier.fillMaxSize().background(Color.Black).onSizeChanged { container = it }) {
-        AndroidView(
+        if (ui.stereoFormat != Stereo.OFF) {
+            StereoVideo(player, ui)
+        } else AndroidView(
             modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = liveScale; scaleY = liveScale },
             factory = { c ->
                 PlayerView(c).apply {
@@ -537,6 +546,7 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
         }
 
         if (ui.showDubDialog) DubDialog(ui, actions)
+        if (ui.showStereo) StereoDialog(ui)
         if (ui.showTracks != 0) TrackDialog(player, if (ui.showTracks == 1) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT) { ui.showTracks = 0 }
         if (ui.showInfo) AlertDialog(
             onDismissRequest = { ui.showInfo = false },
@@ -593,6 +603,7 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                     IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Auto Dub settings") }, onClick = { menu = false; ui.showDubDialog = true })
+                        DropdownMenuItem(text = { Text("3D View") }, onClick = { menu = false; ui.showStereo = true })
                         DropdownMenuItem(
                             text = { Text(if (actions.isFavorite()) "Remove from favorites" else "Add to favorites") },
                             onClick = { menu = false; actions.toggleFavorite() },
@@ -623,6 +634,7 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                     ) { actions.cycleRepeat(); ui.touch() }
                     RoundBtn(if (ui.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Mute", active = ui.muted) { actions.toggleMute(); ui.touch() }
                     RoundBtn(Icons.Default.Tune, "Auto Dub settings") { ui.showDubDialog = true }
+                    RoundBtn(Icons.Default.ThreeDRotation, "3D View", active = ui.stereoFormat != Stereo.OFF) { ui.showStereo = true }
                 }
                 if (ui.dubOn && !ui.dubPreparing) {
                     Text(
@@ -795,4 +807,66 @@ private fun rememberThumbnail(uri: Uri?, posMs: Long?): Bitmap? {
         } ?: bmp
     }
     return bmp
+}
+
+/** 3D playback: the video is drawn by our own GL surface so the two eye images can be split / merged. */
+@Composable
+private fun StereoVideo(player: ExoPlayer, ui: PlayerUiState) {
+    val holder = remember { arrayOfNulls<android.view.Surface>(1) }
+    var view by remember { mutableStateOf<StereoGlView?>(null) }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { c ->
+            StereoGlView(c).apply {
+                onSurface = { sf -> holder[0] = sf; player.setVideoSurface(sf) }
+                view = this
+            }
+        },
+        update = {
+            it.configure(ui.stereoFormat, ui.stereoOutput, ui.stereoSwap, ui.videoSize.width, ui.videoSize.height)
+        },
+    )
+    DisposableEffect(Unit) {
+        onDispose {
+            holder[0]?.let { player.clearVideoSurface(it) }
+            view?.release()
+        }
+    }
+}
+
+@Composable
+private fun StereoDialog(ui: PlayerUiState) {
+    AlertDialog(
+        onDismissRequest = { ui.showStereo = false },
+        title = { Text("3D View") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Source format", fontSize = 12.sp, color = Pj.dim)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(ui.stereoFormat == Stereo.OFF, { ui.stereoFormat = Stereo.OFF }, { Text("Off (2D)") })
+                    FilterChip(ui.stereoFormat == Stereo.SBS, { ui.stereoFormat = Stereo.SBS }, { Text("Side by Side") })
+                    FilterChip(ui.stereoFormat == Stereo.TB, { ui.stereoFormat = Stereo.TB }, { Text("Top & Bottom") })
+                }
+                Text("View as", fontSize = 12.sp, color = Pj.dim, modifier = Modifier.padding(top = 6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(ui.stereoOutput == Stereo.VR, { ui.stereoOutput = Stereo.VR }, { Text("VR split") })
+                    FilterChip(ui.stereoOutput == Stereo.ANAGLYPH, { ui.stereoOutput = Stereo.ANAGLYPH }, { Text("Anaglyph red/cyan") })
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(ui.stereoOutput == Stereo.LEFT, { ui.stereoOutput = Stereo.LEFT }, { Text("Left eye only") })
+                    FilterChip(ui.stereoOutput == Stereo.RIGHT, { ui.stereoOutput = Stereo.RIGHT }, { Text("Right eye only") })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
+                    Text("Swap eyes", Modifier.weight(1f))
+                    Switch(ui.stereoSwap, { ui.stereoSwap = it })
+                }
+                Text(
+                    "VR split: one eye per half of the screen, for a Cardboard-style viewer. Anaglyph: red/cyan glasses. " +
+                        "Half- and full-width/height 3D files are detected automatically. Subtitles and zoom are off in 3D mode.",
+                    fontSize = 12.sp, color = Pj.dim,
+                )
+            }
+        },
+        confirmButton = { TextButton({ ui.showStereo = false }) { Text("Done") } },
+    )
 }
