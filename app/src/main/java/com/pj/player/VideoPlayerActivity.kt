@@ -634,7 +634,12 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                     ) { actions.cycleRepeat(); ui.touch() }
                     RoundBtn(if (ui.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Mute", active = ui.muted) { actions.toggleMute(); ui.touch() }
                     RoundBtn(Icons.Default.Tune, "Auto Dub settings") { ui.showDubDialog = true }
-                    RoundBtn(Icons.Default.ThreeDRotation, "3D View", active = ui.stereoFormat != Stereo.OFF) { ui.showStereo = true }
+                    Box(
+                        Modifier.size(52.dp).clip(CircleShape)
+                            .background(if (ui.stereoFormat != Stereo.OFF) Pj.blue else Pj.circle)
+                            .clickable { ui.showStereo = true },
+                        Alignment.Center,
+                    ) { Text("3D", fontSize = 17.sp, fontWeight = FontWeight.Bold) }
                 }
                 if (ui.dubOn && !ui.dubPreparing) {
                     Text(
