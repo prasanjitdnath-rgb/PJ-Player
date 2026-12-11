@@ -50,6 +50,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
@@ -69,8 +70,31 @@ object MusicHub {
         p ?: ExoPlayer.Builder(ctx.applicationContext)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
-            .build().also { p = it }
+            .build().also { pl ->
+                p = pl
+                val app = ctx.applicationContext
+                pl.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        // A file that can't be decoded must not stop the queue: tell the user and move on.
+                        Toast.makeText(app, "Can't play this file — skipped", Toast.LENGTH_SHORT).show()
+                        if (pl.hasNextMediaItem()) { pl.seekToNextMediaItem(); pl.prepare(); pl.play() } else pl.stop()
+                    }
+                })
+            }
     }
+
+    /** Called when a video starts so the two players never talk over each other. */
+    fun pause() { p?.pause() }
+
+    val hasQueue: Boolean get() = queue.isNotEmpty() && p != null
+
+    fun current(): AudioItem? {
+        val pl = p ?: return null
+        val id = pl.currentMediaItem?.mediaId
+        return queue.firstOrNull { it.id.toString() == id }
+    }
+
+    fun togglePlay() { p?.let { if (it.isPlaying) it.pause() else it.play() } }
 
     fun play(ctx: Context, items: List<AudioItem>, index: Int) {
         queue = items
@@ -143,7 +167,8 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
         }
     }
     val queue = MusicHub.queue
-    val item = queue.getOrNull(idx)
+    val mediaId = player.currentMediaItem?.mediaId
+    val item = queue.firstOrNull { it.id.toString() == mediaId } ?: queue.getOrNull(idx)
     var art by remember(item?.id) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(item?.id) { art = item?.let { withContext(Dispatchers.IO) { loadAudioArt(ctx, it) } } }
     val avg = remember(art) {
@@ -367,4 +392,34 @@ private fun SongsDialog(
         },
         confirmButton = { TextButton(onDismiss) { Text("Close") } },
     )
+}
+
+/** Compact "now playing" bar shown under the Music list; tap to open the full player. */
+@Composable
+fun MusicMiniBar() {
+    val ctx = LocalContext.current
+    var item by remember { mutableStateOf<AudioItem?>(MusicHub.current()) }
+    var playing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            item = MusicHub.current()
+            playing = MusicHub.hasQueue && MusicHub.player(ctx).isPlaying
+            delay(500)
+        }
+    }
+    val it = item ?: return
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(Pj.card)
+            .clickable { ctx.startActivity(Intent(ctx, MusicPlayerActivity::class.java)) }.padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AudioThumb(it, Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)))
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text(it.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(it.artist, fontSize = 11.sp, color = Pj.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton({ MusicHub.togglePlay() }, Modifier.size(40.dp)) {
+            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", Modifier.size(24.dp))
+        }
+    }
 }

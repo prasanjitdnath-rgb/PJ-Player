@@ -18,10 +18,11 @@ import java.util.zip.ZipInputStream
 
 const val VOSK_MODELS_PAGE = "https://alphacephei.com/vosk/models"
 
-/** Small (~40–50 MB) Vosk speech models for the Auto Dub source languages. */
+/** Small (~40–50 MB) Vosk speech models for the offline source languages. */
 val VOSK_MODELS = mapOf(
-    "zh" to "vosk-model-small-cn-0.22",
+    "en" to "vosk-model-small-en-us-0.15",
     "ja" to "vosk-model-small-ja-0.22",
+    "zh" to "vosk-model-small-cn-0.22",
     "ko" to "vosk-model-small-ko-0.22",
 )
 
@@ -34,57 +35,72 @@ data class PackState(
     val error: String? = null,
 )
 
-/** Downloads + installs the offline pack: Vosk speech model + ML Kit translation models. */
-class OfflinePackManager(private val context: Context) {
+/**
+ * Offline language packs: checks what is installed, downloads Vosk speech models (with progress) and ML Kit translation
+ * models via RemoteModelManager. (Translator instances are cached in [MlKitOfflineTranslator] and closed in onCleared.)
+ */
+class OfflineModelManager(private val ctx: Context) {
     private val _state = MutableStateFlow(PackState())
     val state: StateFlow<PackState> = _state
 
-    private val root get() = File(context.filesDir, "vosk")
-    fun modelDir(lang: String) = File(root, "model-$lang")
-    fun isInstalled(lang: String) = File(modelDir(lang), "am").exists()
+    private val root get() = File(ctx.filesDir, "vosk")
+    fun voskDir(lang: String) = File(root, "model-$lang")
+    fun isVoskInstalled(lang: String) = File(voskDir(lang), "am").exists()
 
-    suspend fun download(src: String, tgt: String) = withContext(Dispatchers.IO) {
+    suspend fun isTranslationDownloaded(lang: String): Boolean = runCatching {
+        val tag = TranslateLanguage.fromLanguageTag(lang) ?: return@runCatching false
+        RemoteModelManager.getInstance().isModelDownloaded(TranslateRemoteModel.Builder(tag).build()).await()
+    }.getOrDefault(false)
+
+    /** Downloads the speech models for [langs] and the translation models for [langs] + Hindi. */
+    suspend fun downloadPack(langs: Collection<String>) = withContext(Dispatchers.IO) {
+        val speech = langs.filter { it in VOSK_MODELS }
+        val translate = (speech + "hi").distinct()
+        val steps = speech.size + translate.size
+        var done = 0
         try {
-            if (src !in VOSK_MODELS) error("No offline speech model for '$src'")
-            if (!isInstalled(src)) downloadVosk(src)
-            if (src != tgt) { // translation models: source language + Hindi
-                _state.value = PackState("Downloading translation models…", 0.96f, true)
-                for (code in listOf(src, tgt)) {
-                    val tag = TranslateLanguage.fromLanguageTag(code) ?: continue
-                    RemoteModelManager.getInstance()
-                        .download(TranslateRemoteModel.Builder(tag).build(), DownloadConditions.Builder().build())
-                        .await()
+            for (lang in speech) {
+                if (!isVoskInstalled(lang)) downloadVosk(lang) { frac ->
+                    _state.value = PackState("Downloading ${langName(lang)} speech model…", (done + frac) / steps, true)
                 }
+                done++
+            }
+            for (lang in translate) {
+                _state.value = PackState("Downloading ${langName(lang)} translation model…", done.toFloat() / steps, true)
+                val tag = TranslateLanguage.fromLanguageTag(lang)
+                if (tag != null) {
+                    RemoteModelManager.getInstance()
+                        .download(TranslateRemoteModel.Builder(tag).build(), DownloadConditions.Builder().build()).await()
+                }
+                done++
             }
             _state.value = PackState("Offline pack ready", 1f, false)
         } catch (e: CancellationException) {
-            _state.value = PackState()
-            throw e
+            _state.value = PackState(); throw e
         } catch (t: Throwable) {
             _state.value = PackState(error = t.message ?: "Download failed")
         }
     }
 
-    private fun downloadVosk(lang: String) {
+    private fun downloadVosk(lang: String, onProgress: (Float) -> Unit) {
         root.mkdirs()
-        val zip = File(context.cacheDir, "vosk-$lang.zip")
+        val zip = File(ctx.cacheDir, "vosk-$lang.zip")
         val conn = URL(voskModelUrl(lang)).openConnection() as HttpURLConnection
         conn.connectTimeout = 15_000; conn.readTimeout = 30_000
-        if (conn.responseCode !in 200..299) error("Server returned ${conn.responseCode}")
+        if (conn.responseCode !in 200..299) error("Server returned ${conn.responseCode} for ${VOSK_MODELS[lang]} — update the model name in OfflinePackManager.kt")
         val total = conn.contentLengthLong
-        var done = 0L
+        var got = 0L
         conn.inputStream.use { input ->
             zip.outputStream().use { out ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
                     val n = input.read(buf); if (n < 0) break
-                    out.write(buf, 0, n); done += n
-                    val p = if (total > 0) done.toFloat() / total else 0f
-                    _state.value = PackState("Downloading speech model… ${done / 1_048_576} MB", p * 0.85f, true)
+                    out.write(buf, 0, n); got += n
+                    if (total > 0) onProgress(0.9f * got / total)
                 }
             }
         }
-        _state.value = PackState("Unpacking…", 0.9f, true)
+        onProgress(0.92f)
         val tmp = File(root, "tmp-$lang")
         tmp.deleteRecursively(); tmp.mkdirs()
         val canon = tmp.canonicalPath
@@ -98,8 +114,9 @@ class OfflinePackManager(private val context: Context) {
             }
         }
         val inner = tmp.listFiles()?.firstOrNull { it.isDirectory } ?: error("Model archive empty")
-        modelDir(lang).deleteRecursively()
-        check(inner.renameTo(modelDir(lang))) { "Could not install model" }
+        voskDir(lang).deleteRecursively()
+        check(inner.renameTo(voskDir(lang))) { "Could not install model" }
         tmp.deleteRecursively(); zip.delete()
+        onProgress(1f)
     }
 }

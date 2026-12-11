@@ -80,8 +80,6 @@ private fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Pj.card).padding(16.dp), content = content)
 }
 
-fun dubCacheBytes(ctx: Context): Long =
-    File(ctx.cacheDir, "dub").walkTopDown().filter { it.isFile }.sumOf { it.length() }
 
 // ------------------------------------------------------------------ Recycle Bin
 @Composable
@@ -301,7 +299,6 @@ fun MediaManagerScreen(folders: List<VideoFolder>, ops: MediaOps, onBack: () -> 
     val videoBytes = all.sumOf { it.size }
     val byFolder = remember(folders) { folders.map { it to it.videos.sumOf { v -> v.size } }.sortedByDescending { it.second }.take(8) }
     val biggest = remember(all) { all.sortedByDescending { it.size }.take(15) }
-    var cache by remember { mutableStateOf(dubCacheBytes(ctx)) }
 
     Column(Modifier.fillMaxSize()) {
         ToolHeader("Media Manager", onBack)
@@ -338,18 +335,7 @@ fun MediaManagerScreen(folders: List<VideoFolder>, ops: MediaOps, onBack: () -> 
                     IconButton({ ops.trash(listOf(v), true) }) { Icon(Icons.Default.Delete, "Delete", tint = Pj.red) }
                 }
             }
-            item {
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Auto Dub cache", fontWeight = FontWeight.Bold)
-                            Text(fmtSize(cache), fontSize = 13.sp, color = Pj.dim)
-                        }
-                        TextButton({ File(ctx.cacheDir, "dub").deleteRecursively(); cache = 0 }) { Text("Clear") }
-                    }
-                    TextButton(openRecycle) { Text("Open Recycle Bin") }
-                }
-            }
+            item { SectionCard { TextButton(openRecycle) { Text("Open Recycle Bin") } } }
         }
     }
 }

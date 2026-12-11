@@ -10,101 +10,125 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sqrt
 
 /**
- * Sits inside ExoPlayer's audio sink and copies the decoded PCM (no microphone, so no echo or room noise):
- * stereo -> mono -> 16 kHz -> Voice Activity Detection -> speech chunks delivered to [sink].
- * The audio itself passes through untouched; the dubbing manager ducks the player volume instead.
+ * Sits inside ExoPlayer's audio sink and copies the decoded PCM (no microphone → no echo / room noise):
+ * N-channel → mono → low-pass → 16 kHz → [rawSink]. The audio itself passes through untouched;
+ * the dubbing manager ducks the player volume instead.
+ *
+ * Review fixes vs. the previous version: no VAD / engine logic inside the audio thread any more (the engines own that),
+ * anti-aliasing filter before decimation, the sink is called OUTSIDE the lock (no lock-order deadlocks),
+ * @Volatile sink, safe on channel counts other than 2, and reset on every flush.
  */
 @OptIn(UnstableApi::class)
 class ExoAudioCaptureProcessor : BaseAudioProcessor() {
-    @Volatile var enabled = false
-    @Volatile var sink: ((ShortArray) -> Unit)? = null
+    /** Receives continuous 16 kHz mono PCM while set. Must return quickly (it runs on the playback thread). */
+    @Volatile var rawSink: ((ShortArray) -> Unit)? = null
 
-    private var channels = 2
+    @Volatile private var channels = 2
     private val resampler = StreamResampler()
-    private val vad = VadSegmenter { chunk -> sink?.invoke(chunk) }
     private val lock = Any()
 
-    /** Drops any half-collected sentence (call on seek / pause). */
-    fun reset() = synchronized(lock) { resampler.reset(); vad.reset() }
+    fun reset() { synchronized(lock) { resampler.reset() } }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
-        channels = inputAudioFormat.channelCount
-        synchronized(lock) { resampler.configure(inputAudioFormat.sampleRate); vad.reset() }
-        return inputAudioFormat
+        channels = max(1, inputAudioFormat.channelCount)
+        synchronized(lock) { resampler.configure(inputAudioFormat.sampleRate) }
+        return inputAudioFormat // pass-through
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        if (enabled && sink != null) tap(inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN), size)
+        val sink = rawSink
+        if (sink != null) tap(inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN), size, sink)
         val out = replaceOutputBuffer(size)
         out.put(inputBuffer)
         out.flip()
     }
 
-    private fun tap(buf: ByteBuffer, size: Int) {
-        val frames = size / (2 * channels)
+    private fun tap(buf: ByteBuffer, size: Int, sink: (ShortArray) -> Unit) {
+        val ch = channels
+        val frames = size / (2 * ch)
         if (frames == 0) return
         val mono = ShortArray(frames)
         val sb = buf.asShortBuffer()
         for (f in 0 until frames) {
             var sum = 0
-            for (c in 0 until channels) sum += sb.get().toInt()
-            mono[f] = (sum / channels).toShort()
+            for (c in 0 until ch) sum += sb.get().toInt()
+            mono[f] = (sum / ch).toShort()
         }
-        synchronized(lock) { vad.push(resampler.process(mono)) }
+        val r = synchronized(lock) { resampler.process(mono) }
+        if (r.isNotEmpty()) sink(r)
     }
 
     override fun onFlush() { reset() }
 }
 
-/** Streaming linear-interpolation resampler to 16 kHz (keeps state across buffers). */
+/** Streaming resampler to 16 kHz: two one-pole low-pass stages (anti-aliasing) + linear interpolation, state kept across buffers. */
 class StreamResampler {
     private var step = 1.0
     private var pos = 0.0
     private var last = 0
+    private var a = 1.0
+    private var y1 = 0.0
+    private var y2 = 0.0
 
-    fun configure(sampleRate: Int) { step = sampleRate / 16000.0; reset() }
-    fun reset() { pos = 0.0; last = 0 }
+    fun configure(sampleRate: Int) {
+        step = sampleRate / 16000.0
+        a = if (step > 1.0) 1.0 - exp(-2.0 * PI * 7000.0 / sampleRate) else 1.0
+        reset()
+    }
+
+    fun reset() { pos = 0.0; last = 0; y1 = 0.0; y2 = 0.0 }
 
     fun process(input: ShortArray): ShortArray {
-        if (step == 1.0 || input.isEmpty()) return input
-        val out = ShortArray(((input.size - pos) / step).toInt() + 2)
+        if (input.isEmpty() || step == 1.0) return input
+        val src = if (a < 1.0) {
+            val f = ShortArray(input.size)
+            for (i in input.indices) {
+                y1 += a * (input[i] - y1)
+                y2 += a * (y1 - y2)
+                f[i] = y2.toInt().coerceIn(-32768, 32767).toShort()
+            }
+            f
+        } else input
+        val out = ShortArray(((src.size - pos) / step).toInt() + 3)
         var n = 0
         var p = pos
-        while (p.toInt().let { if (p < 0) -1 else it } + 1 <= input.size - 1) {
+        while (n < out.size) {
             val i0 = if (p < 0) -1 else p.toInt()
-            val s0 = if (i0 < 0) last else input[i0].toInt()
-            val s1 = input[i0 + 1].toInt()
-            val frac = p - i0
-            out[n++] = (s0 + (s1 - s0) * frac).toInt().toShort()
+            if (i0 + 1 > src.size - 1) break
+            val s0 = if (i0 < 0) last else src[i0].toInt()
+            val s1 = src[i0 + 1].toInt()
+            out[n++] = (s0 + (s1 - s0) * (p - i0)).toInt().toShort()
             p += step
         }
-        pos = p - input.size
-        last = input[input.size - 1].toInt()
+        pos = p - src.size
+        last = src[src.size - 1].toInt()
         return out.copyOf(n)
     }
 }
 
 /**
- * Energy-based Voice Activity Detection. Speech starts after 3 loud 20 ms frames (with 160 ms pre-roll) and
- * ends after ~560 ms of silence, so sentences aren't cut mid-word. Very long speech is cut at a short pause (>=8 s)
- * or hard-capped at 12 s.
+ * Energy-based Voice Activity Detection (used by the offline engine). Speech starts after 3 loud 20 ms frames
+ * (with 160 ms pre-roll) and ends after ~560 ms of silence, so sentences aren't cut mid-word. Very long speech is
+ * cut at a short pause (≥ 8 s) or hard-capped at 12 s. Not thread-safe: guard externally.
  */
 class VadSegmenter(private val onChunk: (ShortArray) -> Unit) {
     private companion object {
-        const val FRAME = 320                 // 20 ms @ 16 kHz
+        const val FRAME = 320
         const val START_FRAMES = 3
-        const val END_SILENCE = 28            // ~560 ms
-        const val SOFT_CUT_FRAMES = 400       // 8 s
-        const val SOFT_CUT_SILENCE = 8        // 160 ms
-        const val MAX_FRAMES = 600            // 12 s
-        const val MIN_FRAMES = 20             // 400 ms
+        const val END_SILENCE = 28
+        const val SOFT_CUT_FRAMES = 400
+        const val SOFT_CUT_SILENCE = 8
+        const val MAX_FRAMES = 600
+        const val MIN_FRAMES = 20
         const val PRE_ROLL = 8
     }
 
@@ -119,9 +143,7 @@ class VadSegmenter(private val onChunk: (ShortArray) -> Unit) {
     private var speech = ShortArray(16000 * 4)
     private var speechLen = 0
 
-    fun reset() {
-        fill = 0; speaking = false; voiced = 0; silence = 0; frames = 0; speechLen = 0; pre.clear()
-    }
+    fun reset() { fill = 0; speaking = false; voiced = 0; silence = 0; frames = 0; speechLen = 0; pre.clear() }
 
     fun push(s: ShortArray) {
         var i = 0
@@ -168,8 +190,7 @@ class VadSegmenter(private val onChunk: (ShortArray) -> Unit) {
     }
 
     private fun finish() {
-        val ok = frames >= MIN_FRAMES
-        val chunk = if (ok) speech.copyOf(speechLen) else null
+        val chunk = if (frames >= MIN_FRAMES) speech.copyOf(speechLen) else null
         speaking = false; voiced = 0; silence = 0; frames = 0; speechLen = 0
         if (chunk != null) onChunk(chunk)
     }

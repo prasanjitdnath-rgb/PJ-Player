@@ -1,38 +1,35 @@
 # PJ Player
 
-MX Player-style video + music player (Kotlin, Jetpack Compose, Media3) with **offline Auto Dub**.
+Video + music + IPTV player for Android (Kotlin, Jetpack Compose, Media3) with **speech-to-speech dubbing into Hindi**.
 
-## Screens
-- **Folders** (home): every local folder containing videos, new-video badge, last-played highlight, resume button, search, list/grid
-- **Video list**: thumbnails, durations, ⋮ menu (play, Auto Dub & play, favorite, details)
-- **Player**: gestures (brightness / volume / seek / double-tap / pinch), audio & subtitle track pickers, HW/SW decoder, speed, screenshot, audio-only, rotate, repeat, mute, lock, pop-up (PiP), scrub thumbnails, resume position
-- **Music**: library tab + player (background playback with notification, waveform seek bar, sleep timer, system equalizer, queue)
-- **Hub / Settings**: Downloads, Video Playlists (favorites), Music Player, Make Videos Default, App Theme, Pop-up play, Legal, Help
-- **Tools** (all from the hub):
-  - *File Transfer* – Wi-Fi web server (NanoHTTPD): upload to / download from the phone in any browser, protected by a random access code
-  - *Private Folder* – PIN-protected; videos are moved into app-private storage
-  - *Media Manager* – storage overview, biggest folders / videos, dub-cache cleaner
-  - *Local Network* – play HTTP/HTTPS/HLS/DASH/RTSP addresses (SMB/FTP browsing not included)
-  - *Cloud Drive* – opens the system picker (Google Drive / Dropbox / OneDrive if installed) and plays the chosen video
-  - *Recycle Bin* – deleted videos go to the system trash (Android 11+), restore or delete forever
-  - *Status Saver* – pick WhatsApp's `.Statuses` folder once, then watch/save statuses
-- **Video ⋮ menu**: play, Auto Dub & play, favorite, share, move to Private Folder, rename, delete, details (path, resolution, container, audio/video codecs)
-- **3D View** (player ⋮ menu): Side-by-Side or Top-&-Bottom sources, shown as VR split, red/cyan anaglyph, or left/right eye only; swap eyes
+## Highlights
+- **Player** (purple/navy UI): swipe left = volume, right = brightness, horizontal = seek, double-tap ±10 s, pinch = aspect modes; custom seek bar, lock, speed menu, cast shortcut, **Record** (lossless clip → Movies/PJ Records, shareable), PiP, audio-only, screenshot, audio-track / subtitle pickers, HW/SW decoder, resume position, **auto orientation** (portrait videos open upright; Settings → Screen orientation)
+- **Formats**: MP4, MKV, MOV, AVI, WebM, 3GP, 4K/8K where the phone's codecs allow. DTS / AC-3 audio depends on the device (add an FFmpeg Media3 extension for the rest)
+- **3D View**: *2 Side* (left/right pictures for a VR viewer) and *Red / Blue overlay* (anaglyph). Works with normal 2D videos (adjustable depth) and with Side-by-Side 3D files
+- **Library**: folders with videos (long-press a video for Rename, Delete, Details, Private Folder, Share, Favorite), Music tab with background playback, **IPTV tab** (M3U/M3U8 URL or file, Xtream Codes login, groups, favorites, live badge)
+- **Tools** (Hub): File Transfer (Wi-Fi web server), Private Folder (PIN), Media Manager, Local Network streams (HTTP/HLS/DASH/RTSP/RTMP), Cloud Drive (system picker), Recycle Bin (Android 11+), Status Saver
+- **Video details**: container, codecs, resolution, fps, bitrates, HDR flag, audio & subtitle tracks, path, dates
 
-## MKV
-Matroska is supported by ExoPlayer's built-in extractor (multiple audio tracks, embedded subtitles, chapters ignored). Whether a file plays depends on the codecs inside: H.264/HEVC/VP9/AV1 and AAC/Opus/Vorbis/FLAC/MP3 work on most phones; DTS, AC-3/E-AC-3 audio and some HEVC profiles depend on the device. Add an FFmpeg decoder extension for Media3 to cover the rest (the factory already prefers extension decoders when present).
+## Speech-to-speech dubbing → Hindi
+Open the player → translate button (settings icon → *Speech-to-Speech dub*). Source: English, Japanese, Chinese, Korean or Auto-detect.
 
-## Auto Dub (Chinese / Japanese / Korean → Hindi, offline)
-1. Player → translate button → **Download offline pack** (Vosk speech model ~50 MB + ML Kit translation models). Direct links are in the dialog: https://alphacephei.com/vosk/models
-2. Install a Hindi voice in system *Text-to-speech* settings if you don't have one.
-3. Turn Auto Dub on. The first ~2.5 min from the playhead are dubbed first (you can tap *Play without waiting*), the rest is dubbed in the background, nearest to the playhead first, and cached on disk.
-4. Dub clips are scheduled by video timestamp, so audio stays in sync through pause / seek / speed changes. Original audio is lowered to 15 % while a dubbed section plays.
+| | Offline (on-device) | Online (streaming) |
+|---|---|---|
+| Pipeline | video audio → VAD → Vosk **or** Android on-device recognizer → ML Kit translation → Android TTS (offline Hindi voice) | video audio → WebSocket → **Gemini Live** or **OpenAI Realtime** → Hindi speech |
+| Needs | one-time download of the language pack (buttons in the dialog) + a Hindi voice | your own API key + internet |
 
-Male / female: sentences are tagged by pitch (median F0 < 165 Hz = male) and spoken with two different Hindi voices + pitch shift. This is a heuristic — it can mislabel deep female or high male voices, and children.
+- Audio is captured inside ExoPlayer (`ExoAudioCaptureProcessor`) — no microphone, so no echo. It is resampled to 16 kHz mono; the offline engine segments sentences with a VAD.
+- While dubbed speech plays, the original audio is ducked (balance slider: original ↔ dubbed). TTS pace is 1.0–1.35× based on queue depth.
+- Seek or pause clears all queued speech and audio buffers.
+- The dub trails the speaker by roughly 1–3 s (recognition + translation + speech); real-time dubbing can't look ahead.
+- Offline "speech-to-speech" is a cascade of on-device models, not one neural model. Voices are the phone's Hindi TTS.
+- Online providers change model names / events: if a connection is refused, edit the *Model* field in the dialog. Keys are stored in plain SharedPreferences — use EncryptedSharedPreferences for production.
 
 ## Build
-Open in Android Studio (Ladybug+) or push to GitHub: the Actions workflow builds a debug APK (artifact `PJ-Player-debug-apk`).
+Open in Android Studio (Ladybug+) or push to GitHub — the Actions workflow builds a debug APK (artifact `PJ-Player-debug-apk`).
 
 ## Known limits
-- Dub quality depends on small offline models; background music/noise lowers recognition accuracy.
-- Screenshot needs Android 10+. PiP needs device support.
+- Vosk model names (`OfflinePackManager.kt`) can change; the dialog links to https://alphacephei.com/vosk/models
+- Cast button opens the system Cast / Smart View settings (no Chromecast SDK). No DLNA.
+- Record needs local files (not live streams) and skips audio the MP4 container can't hold.
+- Screenshot needs Android 10+. Pop-up play (PiP) needs device support.

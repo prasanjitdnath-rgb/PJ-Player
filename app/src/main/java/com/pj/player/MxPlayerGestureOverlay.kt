@@ -140,8 +140,8 @@ fun MxPlayerGestureOverlay(
                             if (mode == 0 && total.getDistance() > slop) {
                                 mode = when {
                                     abs(total.x) > abs(total.y) -> 1
-                                    down.position.x < size.width / 2f -> 2
-                                    else -> 3
+                                    down.position.x < size.width / 2f -> 3   // left half = volume
+                                    else -> 2                                 // right half = brightness
                                 }
                                 when (mode) {
                                     1 -> startPos = positionMs()
@@ -196,11 +196,11 @@ fun MxPlayerGestureOverlay(
             }
     ) {
         // Brightness bar (left)
-        AnimatedVisibility(brightnessHud != null, Modifier.align(Alignment.CenterStart).padding(start = 32.dp)) {
+        AnimatedVisibility(brightnessHud != null, Modifier.align(Alignment.CenterEnd).padding(end = 32.dp)) {
             VerticalLevel(Icons.Default.BrightnessMedium, brightnessHud ?: 0f)
         }
         // Volume bar (right)
-        AnimatedVisibility(volumeHud != null, Modifier.align(Alignment.CenterEnd).padding(end = 32.dp)) {
+        AnimatedVisibility(volumeHud != null, Modifier.align(Alignment.CenterStart).padding(start = 32.dp)) {
             VerticalLevel(Icons.AutoMirrored.Filled.VolumeUp, volumeHud ?: 0f)
         }
         // Seek preview (center)
@@ -234,7 +234,7 @@ private fun VerticalLevel(icon: androidx.compose.ui.graphics.vector.ImageVector,
             Modifier.width(8.dp).height(150.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.25f)),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            Box(Modifier.fillMaxWidth().fillMaxHeight(level.coerceIn(0f, 1f)).background(Color.White.copy(alpha = 0.9f)))
+            Box(Modifier.fillMaxWidth().fillMaxHeight(level.coerceIn(0f, 1f)).background(Pj.blue))
         }
         Icon(icon, null, tint = Color.White)
     }

@@ -11,21 +11,17 @@ import java.nio.ByteOrder
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-/** 3D source formats and ways to view them. */
+/** 3D modes. */
 object Stereo {
     const val OFF = 0
-    const val SBS = 1        // Side-by-Side (left eye | right eye)
-    const val TB = 2         // Top-Bottom (left eye on top)
-
-    const val VR = 0         // split screen, one eye per half (Cardboard-style viewer)
-    const val ANAGLYPH = 1   // red/cyan glasses
-    const val LEFT = 2       // left eye only, full screen (2D)
-    const val RIGHT = 3      // right eye only, full screen (2D)
+    const val TWO_SIDE = 1   // one picture per eye, side by side (VR / Cardboard viewer)
+    const val ANAGLYPH = 2   // red / blue overlay for anaglyph glasses
 }
 
 /**
- * Renders the ExoPlayer video through our own OpenGL surface so the two eye images can be split / merged.
- * The player is pointed at [onSurface]'s Surface; this view draws it with a shader.
+ * Draws the ExoPlayer video through our own OpenGL surface so the two eye images can be placed side by side or overlaid red/blue.
+ * Normal 2D videos work too (both eyes get the picture, with an adjustable depth shift); videos that are already
+ * Side-by-Side 3D use their left/right halves.
  */
 class StereoGlView(ctx: Context) : GLSurfaceView(ctx) {
     var onSurface: ((Surface) -> Unit)? = null
@@ -40,9 +36,10 @@ class StereoGlView(ctx: Context) : GLSurfaceView(ctx) {
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun configure(format: Int, output: Int, swap: Boolean, videoW: Int, videoH: Int) {
-        renderer.format = format
-        renderer.output = output
+    fun configure(mode: Int, sourceIsSbs: Boolean, depth: Float, swap: Boolean, videoW: Int, videoH: Int) {
+        renderer.mode = mode
+        renderer.sbs = sourceIsSbs
+        renderer.depth = depth
         renderer.swap = swap
         renderer.videoW = videoW
         renderer.videoH = videoH
@@ -57,8 +54,9 @@ private class StereoRenderer(
     private val requestRender: () -> Unit,
 ) : GLSurfaceView.Renderer {
 
-    @Volatile var format = Stereo.SBS
-    @Volatile var output = Stereo.VR
+    @Volatile var mode = Stereo.TWO_SIDE
+    @Volatile var sbs = false
+    @Volatile var depth = 0.5f
     @Volatile var swap = false
     @Volatile var videoW = 0
     @Volatile var videoH = 0
@@ -76,6 +74,7 @@ private class StereoRenderer(
     private var locLayout = 0
     private var locEye = 0
     private var locSwap = 0
+    private var locShift = 0
     private val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
         put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0)
     }
@@ -88,6 +87,7 @@ private class StereoRenderer(
         locLayout = GLES20.glGetUniformLocation(program, "uLayout")
         locEye = GLES20.glGetUniformLocation(program, "uEye")
         locSwap = GLES20.glGetUniformLocation(program, "uSwap")
+        locShift = GLES20.glGetUniformLocation(program, "uShift")
 
         val t = IntArray(1)
         GLES20.glGenTextures(1, t, 0)
@@ -114,12 +114,12 @@ private class StereoRenderer(
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { viewW = width; viewH = height }
 
-    /** Aspect ratio of ONE eye image. Half-width/half-height 3D is stretched back to the full frame ratio. */
+    /** Aspect ratio of ONE eye picture (half-width SBS files are stretched back to the full frame ratio). */
     private fun eyeAspect(): Float {
         val w = videoW; val h = videoH
         if (w <= 0 || h <= 0) return 16f / 9f
         val a = w.toFloat() / h
-        return if (format == Stereo.SBS) { if (a >= 3f) a / 2f else a } else { if (a <= 1f) a * 2f else a }
+        return if (sbs && a >= 3f) a / 2f else a
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -134,24 +134,21 @@ private class StereoRenderer(
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, tex)
         GLES20.glUniform1i(locTex, 0)
         GLES20.glUniformMatrix4fv(locSt, 1, false, stMatrix, 0)
-        GLES20.glUniform1i(locLayout, if (format == Stereo.TB) 1 else 0)
+        GLES20.glUniform1i(locLayout, if (sbs) 0 else 1)
         GLES20.glUniform1i(locSwap, if (swap) 1 else 0)
+        GLES20.glUniform1f(locShift, 0.03f * depth)   // up to 3 % of the width, flat (2D) sources only
         GLES20.glEnableVertexAttribArray(locPos)
         GLES20.glVertexAttribPointer(locPos, 2, GLES20.GL_FLOAT, false, 8, quad)
 
         val ea = eyeAspect()
-        when (output) {
-            Stereo.VR -> {
-                drawEye(0, 0, 0, viewW / 2, viewH, ea)
-                drawEye(1, viewW / 2, 0, viewW - viewW / 2, viewH, ea)
-            }
-            Stereo.ANAGLYPH -> drawEye(2, 0, 0, viewW, viewH, ea)
-            Stereo.LEFT -> drawEye(0, 0, 0, viewW, viewH, ea)
-            else -> drawEye(1, 0, 0, viewW, viewH, ea)
+        if (mode == Stereo.ANAGLYPH) drawEye(2, 0, 0, viewW, viewH, ea)
+        else {
+            drawEye(0, 0, 0, viewW / 2, viewH, ea)
+            drawEye(1, viewW / 2, 0, viewW - viewW / 2, viewH, ea)
         }
     }
 
-    /** eye: 0 left, 1 right, 2 anaglyph (both). Letterboxes the eye image inside the given region. */
+    /** eye: 0 left, 1 right, 2 red/blue overlay. Letterboxes the picture inside the given region. */
     private fun drawEye(eye: Int, x: Int, y: Int, w: Int, h: Int, aspect: Float) {
         if (w <= 0 || h <= 0) return
         val vw: Int; val vh: Int
@@ -194,6 +191,7 @@ private class StereoRenderer(
             uniform int uLayout;
             uniform int uEye;
             uniform int uSwap;
+            uniform float uShift;
             vec3 eyeColor(int eye, vec2 t) {
                 int e = eye;
                 if (uSwap == 1) { e = 1 - eye; }
@@ -201,7 +199,8 @@ private class StereoRenderer(
                 if (uLayout == 0) {
                     p = vec2(t.x * 0.5 + (e == 1 ? 0.5 : 0.0), t.y);
                 } else {
-                    p = vec2(t.x, t.y * 0.5 + (e == 1 ? 0.0 : 0.5));
+                    float sh = (e == 1 ? -uShift : uShift);
+                    p = vec2(clamp(t.x + sh, 0.0, 1.0), t.y);
                 }
                 return texture2D(uTex, (uST * vec4(p, 0.0, 1.0)).xy).rgb;
             }

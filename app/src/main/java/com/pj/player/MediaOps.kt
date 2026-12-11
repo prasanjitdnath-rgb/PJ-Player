@@ -4,6 +4,7 @@ import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
+import android.net.Uri
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
@@ -23,8 +24,8 @@ fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lower
     else -> "video/mp4"
 }
 
-/** Writes a new file into the shared Movies / Pictures collection. */
-fun saveToMediaStore(ctx: Context, name: String, mime: String, folder: String, isVideo: Boolean, write: (OutputStream) -> Unit): Boolean =
+/** Writes a new file into the shared Movies / Pictures collection and returns its Uri (null on failure). */
+fun insertMedia(ctx: Context, name: String, mime: String, folder: String, isVideo: Boolean, write: (OutputStream) -> Unit): Uri? =
     runCatching {
         if (Build.VERSION.SDK_INT >= 29) {
             val base = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
@@ -35,11 +36,11 @@ fun saveToMediaStore(ctx: Context, name: String, mime: String, folder: String, i
                 put(MediaStore.MediaColumns.RELATIVE_PATH, rel)
                 put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
-            val uri = ctx.contentResolver.insert(base, cv) ?: return@runCatching false
+            val uri = ctx.contentResolver.insert(base, cv) ?: return@runCatching null
             ctx.contentResolver.openOutputStream(uri)?.use(write)
             cv.clear(); cv.put(MediaStore.MediaColumns.IS_PENDING, 0)
             ctx.contentResolver.update(uri, cv, null, null)
-            true
+            uri
         } else {
             val dir = File(
                 Environment.getExternalStoragePublicDirectory(if (isVideo) Environment.DIRECTORY_MOVIES else Environment.DIRECTORY_PICTURES), folder,
@@ -47,9 +48,12 @@ fun saveToMediaStore(ctx: Context, name: String, mime: String, folder: String, i
             val f = File(dir, name)
             f.outputStream().use(write)
             MediaScannerConnection.scanFile(ctx, arrayOf(f.path), arrayOf(mime), null)
-            true
+            Uri.fromFile(f)
         }
-    }.getOrDefault(false)
+    }.getOrNull()
+
+fun saveToMediaStore(ctx: Context, name: String, mime: String, folder: String, isVideo: Boolean, write: (OutputStream) -> Unit): Boolean =
+    insertMedia(ctx, name, mime, folder, isVideo, write) != null
 
 /**
  * Rename / trash / delete videos that PJ Player doesn't own. Android needs the user's consent for that:

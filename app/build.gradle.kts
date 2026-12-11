@@ -43,6 +43,7 @@ dependencies {
     implementation("androidx.media3:media3-ui:$media3")
     implementation("androidx.media3:media3-session:$media3")
     implementation("androidx.media3:media3-exoplayer-rtsp:$media3")
+    implementation("androidx.media3:media3-datasource-rtmp:$media3")
     implementation("androidx.media3:media3-common:$media3")
 
     // File Transfer (Wi-Fi web server) + Status Saver (folder access)
@@ -51,6 +52,8 @@ dependencies {
 
     // Live dubbing
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")           // streaming STS WebSocket (Gemini Live / OpenAI Realtime)
     implementation("com.alphacephei:vosk-android:0.3.47")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
 
@@ -67,4 +70,5 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
 }

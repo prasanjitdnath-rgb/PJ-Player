@@ -20,7 +20,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,6 +30,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -245,12 +248,17 @@ private fun HomeScreen(
 ) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
-            if (tab == 0) FoldersTab(folders, loading, videoOk, acts, openFolder, onFavorites, onHub, requestPerm)
-            else MusicTab(songs, loading, audioOk, requestPerm)
+            when (tab) {
+                0 -> FoldersTab(folders, loading, videoOk, acts, openFolder, onFavorites, onHub, requestPerm)
+                1 -> MusicTab(songs, loading, audioOk, requestPerm)
+                else -> IptvTab()
+            }
         }
+        if (tab == 1) MusicMiniBar()
         NavigationBar(containerColor = Pj.card) {
             NavigationBarItem(tab == 0, { onTab(0) }, { Icon(Icons.Default.VideoLibrary, null) }, label = { Text("Videos") })
             NavigationBarItem(tab == 1, { onTab(1) }, { Icon(Icons.Default.MusicNote, null) }, label = { Text("Music") })
+            NavigationBarItem(tab == 2, { onTab(2) }, { Icon(Icons.Default.LiveTv, null) }, label = { Text("IPTV") })
         }
     }
 }
@@ -275,7 +283,7 @@ private fun FoldersTab(
                     IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") }
                     SearchField(query, { query = it }, "Search folders & videos", Modifier.weight(1f))
                 } else {
-                    Text("Folders", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("Folders", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     HeaderIcon(Icons.Default.Favorite, "Favorites", Pj.red, onFavorites)
                     HeaderIcon(Icons.Default.Search, "Search") { searching = true }
                     HeaderIcon(if (grid) Icons.Default.ViewAgenda else Icons.Default.GridView, "Layout") {
@@ -366,11 +374,11 @@ private fun FolderRow(f: VideoFolder, highlight: Boolean, onClick: () -> Unit) {
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FolderIcon(f, 72.dp)
+        FolderIcon(f, 56.dp)
         Spacer(Modifier.width(18.dp))
         Column {
-            Text(f.name, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (highlight) Pj.blue else Color.Unspecified)
-            Text("${f.videos.size} video${if (f.videos.size == 1) "" else "s"}", fontSize = 14.sp, color = Pj.dim)
+            Text(f.name, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (highlight) Pj.blue else Color.Unspecified)
+            Text("${f.videos.size} video${if (f.videos.size == 1) "" else "s"}", fontSize = 12.sp, color = Pj.dim)
         }
     }
 }
@@ -378,7 +386,7 @@ private fun FolderRow(f: VideoFolder, highlight: Boolean, onClick: () -> Unit) {
 @Composable
 private fun FolderCard(f: VideoFolder, highlight: Boolean, onClick: () -> Unit) {
     Column(Modifier.padding(6.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        FolderIcon(f, 88.dp)
+        FolderIcon(f, 72.dp)
         Text(f.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (highlight) Pj.blue else Color.Unspecified)
         Text("${f.videos.size} videos", fontSize = 12.sp, color = Pj.dim)
     }
@@ -423,22 +431,7 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
     }
 }
 
-private fun probeTracks(ctx: android.content.Context, uri: Uri): String = runCatching {
-    val ex = MediaExtractor()
-    try {
-        ex.setDataSource(ctx, uri, null)
-        (0 until ex.trackCount).joinToString("\n") { i ->
-            val f = ex.getTrackFormat(i)
-            val mime = f.getString(MediaFormat.KEY_MIME) ?: "?"
-            when {
-                mime.startsWith("video/") -> "Video: ${mime.substringAfter('/')}  ${f.getInteger(MediaFormat.KEY_WIDTH)}×${f.getInteger(MediaFormat.KEY_HEIGHT)}"
-                mime.startsWith("audio/") -> "Audio: ${mime.substringAfter('/')}  ${runCatching { f.getInteger(MediaFormat.KEY_SAMPLE_RATE) }.getOrDefault(0)} Hz"
-                else -> "Track: $mime"
-            }
-        }
-    } finally { ex.release() }
-}.getOrDefault("")
-
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VideoRow(v: VideoItem, acts: LibActions, onMenuPlayDub: () -> Unit, onPlay: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -446,29 +439,36 @@ private fun VideoRow(v: VideoItem, acts: LibActions, onMenuPlayDub: () -> Unit, 
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     val fav = v.id in Prefs.favorites
-    Row(Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        VideoThumb(v, Modifier.width(156.dp).height(88.dp).clip(RoundedCornerShape(10.dp)))
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(v.name, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val fresh = System.currentTimeMillis() / 1000 - v.dateAdded < 86_400
-            Text(
-                fmtSize(v.size) + if (fresh) "  •  NEW" else "", fontSize = 12.sp,
-                color = if (fresh) Pj.blue else Pj.dim, modifier = Modifier.padding(top = 4.dp),
-            )
-        }
-        Box {
-            IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
-            DropdownMenu(menu, { menu = false }) {
-                MenuItem("Play", Icons.Default.PlayArrow) { menu = false; onPlay() }
-                MenuItem("Auto Dub (CJK → Hindi) & play", Icons.Default.Translate) { menu = false; onMenuPlayDub() }
-                MenuItem(if (fav) "Remove from favorites" else "Add to favorites", Icons.Default.Favorite) { menu = false; Prefs.toggleFavorite(v.id) }
-                MenuItem("Share", Icons.Default.Share) { menu = false; acts.share(v) }
-                MenuItem("Move to Private Folder", Icons.Default.VisibilityOff) { menu = false; acts.hide(v) }
-                MenuItem("Rename", Icons.Default.Edit) { menu = false; rename = true }
-                MenuItem("Delete", Icons.Default.Delete) { menu = false; delete = true }
-                MenuItem("Details", Icons.Default.Info) { menu = false; info = true }
+    val ext = v.name.substringAfterLast('.', "")
+    Box {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(onClick = onPlay, onLongClick = { menu = true })
+                .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            VideoThumb(v, Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(8.dp)))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(v.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val fresh = System.currentTimeMillis() / 1000 - v.dateAdded < 86_400
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TypeBadge(ext)
+                    Text(
+                        "  ${fmtSize(v.size)}" + if (fresh) "  •  NEW" else "", fontSize = 11.sp,
+                        color = if (fresh) Pj.blue else Pj.dim,
+                    )
+                }
             }
+            IconButton({ menu = true }, Modifier.size(36.dp)) { Icon(Icons.Default.MoreVert, "More", Modifier.size(20.dp)) }
+        }
+        DropdownMenu(menu, { menu = false }) {
+            MenuItem("Play", Icons.Default.PlayArrow) { menu = false; onPlay() }
+            MenuItem("Speech-to-Speech Dub & play", Icons.Default.Translate) { menu = false; onMenuPlayDub() }
+            MenuItem(if (fav) "Remove from favorites" else "Add to favorites", Icons.Default.Favorite) { menu = false; Prefs.toggleFavorite(v.id) }
+            MenuItem("Share", Icons.Default.Share) { menu = false; acts.share(v) }
+            MenuItem("Move to Private Folder", Icons.Default.VisibilityOff) { menu = false; acts.hide(v) }
+            MenuItem("Rename", Icons.Default.Edit) { menu = false; rename = true }
+            MenuItem("Delete", Icons.Default.Delete) { menu = false; delete = true }
+            MenuItem("Details", Icons.Default.Info) { menu = false; info = true }
         }
     }
 
@@ -489,28 +489,7 @@ private fun VideoRow(v: VideoItem, acts: LibActions, onMenuPlayDub: () -> Unit, 
         confirmButton = { TextButton({ delete = false; acts.ops.trash(listOf(v), true) }) { Text("Delete") } },
         dismissButton = { TextButton({ delete = false }) { Text("Cancel") } },
     )
-    if (info) {
-        val ctx = LocalContext.current
-        var tracks by remember { mutableStateOf("") }
-        LaunchedEffect(v.id) { tracks = withContext(Dispatchers.IO) { probeTracks(ctx, v.uri) } }
-        AlertDialog(
-            onDismissRequest = { info = false },
-            title = { Text(v.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val container = if (v.mime.contains("matroska")) "Matroska (MKV)" else v.mime.ifEmpty { "—" }
-                    Text(
-                        "Path: ${v.path.ifEmpty { "—" }}\nSize: ${fmtSize(v.size)}\nDuration: ${fmtDur(v.durationMs)}\n" +
-                            "Resolution: ${if (v.width > 0) "${v.width}×${v.height}" else "—"}\nFormat: $container\n" +
-                            "Added: ${DateFormat.getDateTimeInstance().format(Date(v.dateAdded * 1000))}" +
-                            if (tracks.isNotEmpty()) "\n\n$tracks" else "",
-                        fontSize = 13.sp,
-                    )
-                }
-            },
-            confirmButton = { TextButton({ info = false }) { Text("Close") } },
-        )
-    }
+    if (info) VideoDetailsDialog(v) { info = false }
 }
 
 @Composable
@@ -530,7 +509,7 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                 IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close") }
                 SearchField(query, { query = it }, "Search songs", Modifier.weight(1f))
             } else {
-                Text("Music", fontSize = 30.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Music", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 HeaderIcon(Icons.Default.Search, "Search") { searching = true }
             }
         }
@@ -649,7 +628,7 @@ private fun HubScreen(
             )
         }
         "legal" -> InfoDialog("Legal", "PJ Player uses AndroidX Media3 (Apache 2.0), Vosk speech recognition (Apache 2.0), Google ML Kit on-device translation (ML Kit terms), NanoHTTPD (BSD) and Android text-to-speech.\n\nYou are responsible for having the rights to any video you dub, transfer or save.") { dialog = "" }
-        "help" -> InfoDialog("Help", "• Swipe left/right side: brightness / volume\n• Swipe horizontally: seek\n• Double-tap: ±10 s\n• Pinch: aspect modes\n• Auto Dub (translate button in the player): Chinese / Japanese / Korean → Hindi, offline. Download the pack once.\n• 3D View: ⋮ menu → 3D View\n• Video ⋮ menu: rename, delete, move to Private Folder, details") { dialog = "" }
+        "help" -> InfoDialog("Help", "• Swipe left side: volume, right side: brightness\n• Swipe horizontally: seek\n• Double-tap: ±10 s\n• Pinch: aspect modes\n• Translate button in the player: speech-to-speech dub into Hindi — offline (English/Japanese/Chinese/Korean) or online (Gemini Live / OpenAI Realtime)\n• Settings icon in the player: audio tracks, subtitles, 3D View, decoder, info\n• Record button: saves a clip of the video you're watching\n• Long-press a video: rename, delete, move to Private Folder, details") { dialog = "" }
     }
 }
 
@@ -679,9 +658,9 @@ private fun SettingsScreen(onBack: () -> Unit) {
     var resume by remember { mutableStateOf(Prefs.resume) }
     var popup by remember { mutableStateOf(Prefs.popupPlay) }
     var sw by remember { mutableStateOf(Prefs.softwareDecoder) }
-    var src by remember { mutableStateOf(Prefs.dubSrc) }
+    var src by remember { mutableStateOf(Prefs.dubSource) }
+    var orient by remember { mutableIntStateOf(Prefs.orientationMode) }
     var amoled by remember { mutableStateOf(Prefs.amoled) }
-    var cacheMb by remember { mutableStateOf(dubCacheBytes(ctx) / (1024 * 1024)) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -698,17 +677,20 @@ private fun SettingsScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         HubCard {
             Column(Modifier.padding(12.dp)) {
-                Text("Auto Dub — video language", fontSize = 18.sp)
-                Text("Dubs into Hindi, fully offline", fontSize = 13.sp, color = Pj.dim)
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("zh" to "中文", "ja" to "日本語", "ko" to "한국어").forEach { (c, l) ->
-                        FilterChip(src == c, { src = c; Prefs.dubSrc = c }, { Text(l) })
+                Text("Screen orientation", fontSize = 17.sp)
+                Text("Auto follows the video: portrait videos open upright", fontSize = 13.sp, color = Pj.dim)
+                Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(0 to "Auto (video)", 1 to "Sensor", 2 to "Landscape", 3 to "Portrait").forEach { (m, l) ->
+                        FilterChip(orient == m, { orient = m; Prefs.orientationMode = m }, { Text(l) })
                     }
                 }
             }
-            HubRow(Icons.Default.Delete, "Clear dub cache ($cacheMb MB)") {
-                java.io.File(ctx.cacheDir, "dub").deleteRecursively(); cacheMb = 0
-                Toast.makeText(ctx, "Dub cache cleared", Toast.LENGTH_SHORT).show()
+            Column(Modifier.padding(12.dp)) {
+                Text("Speech-to-Speech dub — source language", fontSize = 17.sp)
+                Text("Dubs into Hindi. Offline (on-device) or online streaming — pick the mode inside the player.", fontSize = 13.sp, color = Pj.dim)
+                Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DUB_SOURCES.forEach { (c, l) -> FilterChip(src == c, { src = c; Prefs.dubSource = c }, { Text(l) }) }
+                }
             }
         }
         Spacer(Modifier.height(24.dp))

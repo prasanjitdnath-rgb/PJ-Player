@@ -12,12 +12,20 @@ object Prefs {
 
     var amoled by mutableStateOf(true); private set
     var favorites by mutableStateOf<Set<Long>>(emptySet()); private set
+    var iptvFavs by mutableStateOf<Set<String>>(emptySet()); private set
 
     fun init(ctx: Context) {
         if (::sp.isInitialized) return
         sp = ctx.applicationContext.getSharedPreferences("pj_player", Context.MODE_PRIVATE)
         amoled = sp.getBoolean("amoled", true)
         favorites = (sp.getStringSet("fav", emptySet()) ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
+        iptvFavs = (sp.getStringSet("iptvFav", emptySet()) ?: emptySet()).toSet()
+    }
+
+    fun toggleIptvFav(url: String) {
+        val now = if (url in iptvFavs) iptvFavs - url else iptvFavs + url
+        iptvFavs = now
+        sp.edit().putStringSet("iptvFav", now).apply()
     }
 
     // NOTE: must not be named setAmoled(): the property above already generates that JVM setter.
@@ -48,9 +56,21 @@ object Prefs {
     var gridMode: Boolean
         get() = sp.getBoolean("grid", false)
         set(v) { sp.edit().putBoolean("grid", v).apply() }
-    var dubSrc: String
-        get() = sp.getString("dubSrc", "zh") ?: "zh"
-        set(v) { sp.edit().putString("dubSrc", v).apply() }
+    var dubSource: String
+        get() = sp.getString("dubSource", "auto") ?: "auto"
+        set(v) { sp.edit().putString("dubSource", v).apply() }
+    /** 0 = Vosk (any Android), 1 = Android on-device SpeechRecognizer (Android 13+). */
+    var dubEngine: Int
+        get() = sp.getInt("dubEngine", 0)
+        set(v) { sp.edit().putInt("dubEngine", v).apply() }
+    /** 0 = original audio, 1 = dubbed voice. */
+    var dubBalance: Float
+        get() = sp.getFloat("dubBalance", 0.85f)
+        set(v) { sp.edit().putFloat("dubBalance", v).apply() }
+    /** 0 = auto (by video shape), 1 = sensor, 2 = landscape, 3 = portrait. */
+    var orientationMode: Int
+        get() = sp.getInt("orientation", 0)
+        set(v) { sp.edit().putInt("orientation", v).apply() }
     var lastVideoId: Long
         get() = sp.getLong("lastVideo", -1L)
         set(v) { sp.edit().putLong("lastVideo", v).apply() }
@@ -74,4 +94,23 @@ object Prefs {
         val l = (listOf(u) + recentUrls().filter { it != u }).take(8)
         sp.edit().putString("urls", l.joinToString("\n")).apply()
     }
+
+    /** 0 = offline on-device STS, 1 = online streaming STS. */
+    var dubMode: Int
+        get() = sp.getInt("dubMode", 0)
+        set(v) { sp.edit().putInt("dubMode", v).apply() }
+    /** 0 = Gemini Live, 1 = OpenAI Realtime. */
+    var dubProvider: Int
+        get() = sp.getInt("dubProvider", 0)
+        set(v) { sp.edit().putInt("dubProvider", v).apply() }
+    // NOTE: plain SharedPreferences — use EncryptedSharedPreferences for production.
+    var apiKey: String
+        get() = sp.getString("apiKey", "") ?: ""
+        set(v) { sp.edit().putString("apiKey", v).apply() }
+    var apiModel: String
+        get() = sp.getString("apiModel", "") ?: ""
+        set(v) { sp.edit().putString("apiModel", v).apply() }
+    var iptvJson: String
+        get() = sp.getString("iptv", "[]") ?: "[]"
+        set(v) { sp.edit().putString("iptv", v).apply() }
 }
