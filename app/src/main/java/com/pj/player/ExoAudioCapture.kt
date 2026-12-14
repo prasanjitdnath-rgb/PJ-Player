@@ -33,7 +33,8 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
     private val resampler = StreamResampler()
     private val lock = Any()
 
-    fun reset() { synchronized(lock) { resampler.reset() } }
+    /** Drops any half-collected audio (call on seek / pause). NOTE: BaseAudioProcessor.reset() is final, so this has its own name. */
+    fun clearBuffers() { synchronized(lock) { resampler.reset() } }
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
@@ -67,7 +68,7 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
         if (r.isNotEmpty()) sink(r)
     }
 
-    override fun onFlush() { reset() }
+    override fun onFlush() { clearBuffers() }
 }
 
 /** Streaming resampler to 16 kHz: two one-pole low-pass stages (anti-aliasing) + linear interpolation, state kept across buffers. */

@@ -563,7 +563,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun setProvider(p: OnlineProvider) { ui.provider = p; Prefs.dubProvider = if (p == OnlineProvider.OPENAI) 1 else 0 }
     override fun setApiKey(k: String) { ui.apiKey = k; Prefs.apiKey = k }
     override fun setApiModel(m: String) { ui.apiModel = m; Prefs.apiModel = m }
-    override fun setBalance(b: Float) { ui.dubBalance = b; Prefs.dubBalance = b; vm.dubbing.setBalance(b) }
+    override fun setBalance(b: Float) { ui.dubBalance = b; Prefs.dubBalance = b; vm.dubbing.updateBalance(b) }
     override fun downloadPack() {
         vm.downloadPack(if (ui.dubSource == "auto") listOf("en", "ja", "zh", "ko") else listOf(ui.dubSource))
     }

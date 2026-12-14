@@ -88,7 +88,8 @@ class DubbingManager(
 
     fun attach(p: ExoPlayer?) { player = p }
 
-    fun setBalance(b: Float) { balance = b; if (speakingNow) main.post { duck(true) } }
+    /** NOTE: not named setBalance — the `balance` property already generates that JVM setter. */
+    fun updateBalance(b: Float) { balance = b; if (speakingNow) main.post { duck(true) } }
 
     // ---- StsHost ----
     override fun status(s: DubStatus, detail: String, detected: String?) {
@@ -125,7 +126,7 @@ class DubbingManager(
                 val ok = e.start(cfg)
                 if (!ok || token != startToken) { e.stop(); return@launch }
                 engine = e
-                processor.reset()
+                processor.clearBuffers()
                 processor.rawSink = { pcm -> engine?.onAudio(pcm) }
             } catch (c: CancellationException) {
                 throw c
@@ -138,7 +139,7 @@ class DubbingManager(
     /** Call on seek, pause and track changes. */
     fun flush() {
         engine?.flush()
-        processor.reset()
+        processor.clearBuffers()
         speakingNow = false
         main.post { duck(false) }
     }
