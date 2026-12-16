@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 
 data class AudioItem(
     val id: Long, val uri: Uri, val title: String, val artist: String, val album: String, val durationMs: Long,
+    val genre: String = "",
 )
 
 object AudioRepository {
@@ -59,7 +60,7 @@ object AudioRepository {
                 )
             }
         }
-        return out
+        return out.map { MusicTags.apply(it) }
     }
 }
 
@@ -98,6 +99,9 @@ fun loadThumb(ctx: Context, v: VideoItem): Bitmap? = runCatching {
 
 fun loadAudioArt(ctx: Context, a: AudioItem, size: Int = 600): Bitmap? {
     ArtCache.get(a.id)?.let { return it }
+    MusicTags.artFile(a.id)?.let { f ->
+        runCatching { BitmapFactory.decodeFile(f.path) }.getOrNull()?.let { ArtCache.put(a.id, it); return it }
+    }
     val bmp = runCatching {
         if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(a.uri, Size(size, size), null) else null
     }.getOrNull() ?: runCatching {

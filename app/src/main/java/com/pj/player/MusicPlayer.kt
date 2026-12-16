@@ -55,7 +55,9 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -66,6 +68,23 @@ object MusicHub {
     @Volatile private var p: ExoPlayer? = null
     @Volatile var queue: List<AudioItem> = emptyList(); private set
 
+    /** Equalizer + Smart Auto EQ for the music session. */
+    val eq = EqController()
+    @Volatile var auto: AutoResult? = null
+    private var appCtx: Context? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    fun updateAuto() {
+        val ctx = appCtx ?: return
+        val item = current()?.let { MusicTags.apply(it) } ?: return
+        scope.launch {
+            val g = MusicTags.genreOf(ctx, item) ?: item.genre.ifBlank { null }
+            val r = AutoEq.forMusic(g, item.title, item.artist)
+            auto = r
+            eq.refresh(r.preset)
+        }
+    }
+
     fun player(ctx: Context): ExoPlayer = p ?: synchronized(this) {
         p ?: ExoPlayer.Builder(ctx.applicationContext)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -73,7 +92,10 @@ object MusicHub {
             .build().also { pl ->
                 p = pl
                 val app = ctx.applicationContext
+                appCtx = app
                 pl.addListener(object : Player.Listener {
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) { eq.attach(audioSessionId); updateAuto() }
+                    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { updateAuto() }
                     override fun onPlayerError(error: PlaybackException) {
                         // A file that can't be decoded must not stop the queue: tell the user and move on.
                         Toast.makeText(app, "Can't play this file — skipped", Toast.LENGTH_SHORT).show()
@@ -100,13 +122,16 @@ object MusicHub {
         queue = items
         val pl = player(ctx)
         pl.setMediaItems(
-            items.map {
+            items.map { raw ->
+                val it = MusicTags.apply(raw)
                 MediaItem.Builder().setMediaId(it.id.toString()).setUri(it.uri).setMediaMetadata(
                     MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).setAlbumTitle(it.album).build()
                 ).build()
             }, index, 0L,
         )
         pl.prepare(); pl.play()
+        if (pl.audioSessionId != C.AUDIO_SESSION_ID_UNSET) eq.attach(pl.audioSessionId)
+        updateAuto()
         runCatching { ctx.startService(Intent(ctx, PlaybackService::class.java)) }
         ctx.startActivity(Intent(ctx, MusicPlayerActivity::class.java))
     }
@@ -168,14 +193,17 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
     }
     val queue = MusicHub.queue
     val mediaId = player.currentMediaItem?.mediaId
-    val item = queue.firstOrNull { it.id.toString() == mediaId } ?: queue.getOrNull(idx)
-    var art by remember(item?.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(item?.id) { art = item?.let { withContext(Dispatchers.IO) { loadAudioArt(ctx, it) } } }
+    @Suppress("UNUSED_VARIABLE") val tagV = MusicTags.version   // re-read when song details are edited
+    val item = (queue.firstOrNull { it.id.toString() == mediaId } ?: queue.getOrNull(idx))?.let { MusicTags.apply(it) }
+    var art by remember(item?.id, tagV) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(item?.id, tagV) { art = item?.let { withContext(Dispatchers.IO) { loadAudioArt(ctx, it) } } }
     val avg = remember(art) {
         art?.let { Color(Bitmap.createScaledBitmap(it, 1, 1, true).getPixel(0, 0)) } ?: Pj.folder
     }
     var dialog by remember { mutableStateOf(0) } // 1 songs, 2 search, 3 queue
     var sleepJob by remember { mutableStateOf<Job?>(null) }
+    var showEq by remember { mutableStateOf(false) }
+    var showTags by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var sleepMenu by remember { mutableStateOf(false) }
 
@@ -190,7 +218,8 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem(text = { Text("Equalizer") }, onClick = { menu = false; openEq(ctx, player) })
+                    DropdownMenuItem(text = { Text("Equalizer") }, onClick = { menu = false; showEq = true })
+                    DropdownMenuItem(text = { Text("Edit details & album art") }, onClick = { menu = false; showTags = true })
                     DropdownMenuItem(text = { Text("Sleep timer") }, onClick = { menu = false; sleepMenu = true })
                 }
             }
@@ -207,7 +236,7 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ChipBtn(Icons.Default.GraphicEq, false) { openEq(ctx, player) }
+                ChipBtn(Icons.Default.GraphicEq, Prefs.eqAuto) { showEq = true }
                 Box {
                     ChipBtn(Icons.Default.Timer, sleepJob?.isActive == true) { sleepMenu = true }
                     DropdownMenu(sleepMenu, { sleepMenu = false }) {
@@ -238,14 +267,17 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
             }
         }
         Spacer(Modifier.weight(1f))
-        WaveSeek(
-            progress = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-            seed = item?.id ?: 1L,
-            onSeek = { f -> if (dur > 0) player.seekTo((f * dur).toLong()) },
-            modifier = Modifier.fillMaxWidth().height(84.dp),
-        )
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            TimePill(fmtDur(pos)); TimePill(fmtDur(dur))
+        var scrub by remember { mutableStateOf<Float?>(null) }
+        val frac = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(fmtDur(scrub?.let { (it * dur).toLong() } ?: pos), fontSize = 12.sp)
+            PjSeekBar(
+                scrub ?: frac,
+                { scrub = it },
+                { scrub?.let { f -> if (dur > 0) player.seekTo((f * dur).toLong()) }; scrub = null },
+                Modifier.weight(1f).padding(horizontal = 10.dp),
+            )
+            Text(fmtDur(dur), fontSize = 12.sp, color = Pj.dim)
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -268,7 +300,7 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             BarIcon(Icons.Default.GridView) { dialog = 1 }
-            BarIcon(Icons.Default.Equalizer) { openEq(ctx, player) }
+            BarIcon(Icons.Default.Equalizer) { showEq = true }
             BarIcon(Icons.Default.Search) { dialog = 2 }
             BarIcon(Icons.AutoMirrored.Filled.QueueMusic) { dialog = 3 }
         }
@@ -283,6 +315,8 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
             onDismiss = { dialog = 0 },
         )
     }
+    if (showEq) EqualizerDialog(MusicHub.eq, MusicHub.auto) { showEq = false }
+    if (showTags && item != null) TagEditorDialog(item) { showTags = false }
 }
 
 private fun openEq(ctx: Context, player: ExoPlayer) {

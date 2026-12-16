@@ -320,10 +320,10 @@ private fun FoldersTab(
         }
         if (last != null && !searching) {
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(20.dp).size(72.dp).clip(CircleShape).background(Pj.blue)
+                Modifier.align(Alignment.BottomEnd).padding(16.dp).size(52.dp).clip(CircleShape).background(Pj.blue)
                     .clickable { playVideo(ctx, last.first.videos, last.second) },
                 Alignment.Center,
-            ) { Icon(Icons.Default.PlayArrow, "Resume last played", tint = Color.White, modifier = Modifier.size(44.dp)) }
+            ) { Icon(Icons.Default.PlayArrow, "Resume last played", tint = Color.White, modifier = Modifier.size(30.dp)) }
         }
     }
 }
@@ -498,9 +498,12 @@ private fun MenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
 }
 
 // ------------------------------------------------------------------ Music tab
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean, requestPerm: () -> Unit) {
     val ctx = LocalContext.current
+    @Suppress("UNUSED_VARIABLE") val tagV = MusicTags.version
+    var editing by remember { mutableStateOf<AudioItem?>(null) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
@@ -520,8 +523,9 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
             else -> {
                 val list = songs.withIndex().filter { query.isBlank() || it.value.title.contains(query.trim(), true) || it.value.artist.contains(query.trim(), true) }
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
-                    items(list, key = { it.value.id }) { (i, s) ->
-                        Row(Modifier.fillMaxWidth().clickable { MusicHub.play(ctx, songs, i) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    items(list, key = { it.value.id }) { (i, s0) ->
+                        val s = MusicTags.apply(s0)
+                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { MusicHub.play(ctx, songs, i) }, onLongClick = { editing = s }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             AudioThumb(s, Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)))
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
@@ -535,6 +539,7 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
             }
         }
     }
+    editing?.let { TagEditorDialog(it) { editing = null } }
 }
 
 // ------------------------------------------------------------------ Hub (tools & settings)

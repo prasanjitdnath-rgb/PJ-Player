@@ -133,6 +133,10 @@ class PlayerUiState {
     var recordStartMs by mutableLongStateOf(0L)
     var recordBusy by mutableStateOf(false)
     var clipUri by mutableStateOf<Uri?>(null)
+    var recordLive by mutableStateOf(false)
+    var recordStartWall by mutableLongStateOf(0L)
+    var recordSecs by mutableLongStateOf(0L)
+    var showEq by mutableStateOf(false)
 
     // dialogs
     var showDubDialog by mutableStateOf(false)
@@ -167,6 +171,8 @@ interface PlayerActions {
     fun isFavorite(): Boolean
     fun toggleFavorite()
     fun currentVideo(): VideoItem
+    fun equalizer(): EqController
+    fun autoEq(): AutoResult
 
     // dubbing
     fun toggleDub()
@@ -194,6 +200,8 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     private var pendingAutoDub = false
     private var manualOrientation = false
     private var tickJob: Job? = null
+    private val eq = EqController()
+    private var liveRec: LiveRecorder? = null
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -302,6 +310,10 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                     ui.positionMs = p.currentPosition
                     ui.durationMs = p.duration.coerceAtLeast(0)
                     ui.isLive = p.isCurrentMediaItemLive || (p.playbackState == Player.STATE_READY && p.duration == C.TIME_UNSET)
+                    if (ui.recording && ui.recordLive) {
+                        ui.recordSecs = (System.currentTimeMillis() - ui.recordStartWall) / 1000
+                        liveRec?.error?.let { e -> toast(e); stopLive() }
+                    }
                 }
                 delay(250)
             }
@@ -329,7 +341,11 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, ui.audioOnly).build()
                 vm.dubbing.attach(p)
+                if (p.audioSessionId != C.AUDIO_SESSION_ID_UNSET) { eq.attach(p.audioSessionId); eq.refresh(autoEq().preset) }
                 p.addListener(object : Player.Listener {
+                    override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                        eq.attach(audioSessionId); eq.refresh(autoEq().preset)
+                    }
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         ui.isPlaying = isPlaying
                         if (!isPlaying && ui.dubOn) vm.dubbing.flush()      // pause → stop speaking, clear buffers
@@ -345,8 +361,9 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                         saveProgress()
                         item?.mediaMetadata?.title?.toString()?.let { ui.title = it }
                         item?.localConfiguration?.uri?.let { ui.uri = it; Prefs.lastVideoId = idOf(it) }
-                        if (ui.recording) { ui.recording = false }
+                        if (ui.recording) { if (ui.recordLive) stopLive() else ui.recording = false }
                         if (ui.dubOn) vm.dubbing.flush()
+                        eq.refresh(autoEq().preset)
                     }
                     override fun onVideoSizeChanged(v: VideoSize) {
                         val turned = v.unappliedRotationDegrees % 180 != 0
@@ -490,15 +507,27 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         return PlaybackQueue.items.firstOrNull { it.uri == u } ?: VideoItem(-1, u, ui.title, ui.durationMs, 0, 0)
     }
 
-    // ---------------------------------------------------------------- Record (lossless clip)
+    override fun equalizer() = eq
+    override fun autoEq(): AutoResult = AutoEq.forVideo(ui.title, ui.dubOn)
+
+    // ---------------------------------------------------------------- Record (local clip or live stream)
     override fun toggleRecord() {
         val u = ui.uri ?: return
         val p = player ?: return
         if (ui.recordBusy) return
-        if (ui.isLive || !(u.scheme == "content" || u.scheme == "file")) {
-            toast("Record works for local videos, not live streams"); return
+        if (ui.recording && ui.recordLive) { stopLive(); return }
+        val http = u.scheme == "http" || u.scheme == "https"
+        if (!ui.recording && (ui.isLive || (http && p.duration <= 0))) {
+            if (!http) { toast("Recording live streams needs an http(s) address"); return }
+            val r = LiveRecorder(applicationContext, u.toString())
+            liveRec = r
+            ui.recording = true; ui.recordLive = true; ui.recordStartWall = System.currentTimeMillis(); ui.recordSecs = 0
+            r.start(lifecycleScope)
+            toast("Recording live… tap again to stop")
+            return
         }
-        if (!ui.recording) { ui.recording = true; ui.recordStartMs = p.currentPosition; toast("Recording… tap again to stop"); return }
+        if (!(u.scheme == "content" || u.scheme == "file")) { toast("Record works for local videos and live streams"); return }
+        if (!ui.recording) { ui.recording = true; ui.recordLive = false; ui.recordStartMs = p.currentPosition; toast("Recording… tap again to stop"); return }
         ui.recording = false
         val start = ui.recordStartMs
         val end = p.currentPosition
@@ -508,6 +537,17 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
             val clip = ClipRecorder.cut(applicationContext, u, start, end, ui.title)
             ui.recordBusy = false
             if (clip != null) ui.clipUri = clip else toast("Couldn't clip this video's format")
+        }
+    }
+
+    private fun stopLive() {
+        val r = liveRec ?: return
+        liveRec = null
+        ui.recording = false; ui.recordLive = false; ui.recordBusy = true
+        lifecycleScope.launch {
+            val saved = r.stop(ui.title)
+            ui.recordBusy = false
+            if (saved != null) ui.clipUri = saved else toast(r.error ?: "Nothing was recorded")
         }
     }
 
@@ -529,12 +569,14 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         vm.dubbing.baseVolume = if (ui.muted) 0f else 1f
         vm.dubbing.attach(player)
         ui.dubOn = true
+        eq.refresh(autoEq().preset)
         vm.dubbing.start(dubConfig())
     }
 
     private fun stopDub() {
         vm.dubbing.stop()
         ui.dubOn = false
+        eq.refresh(autoEq().preset)
     }
 
     override fun toggleDub() {
@@ -582,6 +624,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
     }
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); hideSystemBars() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) hideSystemBars() }
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
@@ -598,6 +641,8 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     }
     override fun onDestroy() {
         tickJob?.cancel()
+        liveRec?.let { r -> kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { r.stop(ui.title) } }  // keep what was recorded
+        eq.release()
         if (isFinishing) vm.dubbing.stop()
         vm.dubbing.attach(null)
         player?.release(); player = null
@@ -689,6 +734,7 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
         if (ui.showSettings) PlayerSettingsDialog(ui, actions)
         if (ui.showDubDialog) DubDialog(ui, actions)
         if (ui.showStereo) StereoDialog(ui)
+        if (ui.showEq) EqualizerDialog(actions.equalizer(), actions.autoEq()) { ui.showEq = false }
         if (ui.showTracks != 0) TrackDialog(player, if (ui.showTracks == 1) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT) { ui.showTracks = 0 }
         if (ui.showInfo) VideoDetailsDialog(actions.currentVideo()) { ui.showInfo = false }
         if (ui.clipUri != null) AlertDialog(
@@ -716,7 +762,7 @@ private fun LiveBadge() {
 
 /** Thin purple seek bar with a small round thumb (replaces the Material slider). */
 @Composable
-private fun PjSeekBar(progress: Float, onChange: (Float) -> Unit, onFinish: () -> Unit, modifier: Modifier) {
+internal fun PjSeekBar(progress: Float, onChange: (Float) -> Unit, onFinish: () -> Unit, modifier: Modifier) {
     val change by rememberUpdatedState(onChange)
     val finish by rememberUpdatedState(onFinish)
     Canvas(
@@ -767,17 +813,17 @@ private fun LevelBar(initial: Float, icon: ImageVector, onChange: (Float) -> Uni
 @Composable
 private fun RecordPill(ui: PlayerUiState, actions: PlayerActions) {
     val rec = ui.recording
-    val secs = if (rec) ((ui.positionMs - ui.recordStartMs) / 1000).coerceAtLeast(0) else 0
+    val secs = when { !rec -> 0L; ui.recordLive -> ui.recordSecs; else -> ((ui.positionMs - ui.recordStartMs) / 1000).coerceAtLeast(0) }
     Row(
         Modifier.clip(RoundedCornerShape(50)).background(if (rec) Pj.red else Color.White.copy(alpha = 0.16f))
-            .clickable { actions.toggleRecord(); ui.touch() }.padding(horizontal = 10.dp, vertical = 5.dp),
+            .clickable { actions.toggleRecord(); ui.touch() }.padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(9.dp).clip(CircleShape).background(if (rec) Color.White else Pj.red))
-        Spacer(Modifier.width(6.dp))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(if (rec) Color.White else Pj.red))
+        Spacer(Modifier.width(5.dp))
         Text(
-            when { ui.recordBusy -> "Saving…"; rec -> "Stop  %d:%02d".format(secs / 60, secs % 60); else -> "Record" },
-            fontSize = 12.sp, fontWeight = FontWeight.Medium,
+            when { ui.recordBusy -> "Saving…"; rec -> "%d:%02d".format(secs / 60, secs % 60); else -> "Record" },
+            fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1,
         )
     }
 }
@@ -848,9 +894,22 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
             DubChip(ui, actions)
         }
 
-        // ---- left = volume, right = brightness ----
-        LevelBar(actions.volumeLevel(), Icons.Default.VolumeUp, actions::setVolume, Modifier.align(Alignment.CenterStart).padding(start = 20.dp))
-        LevelBar(actions.brightnessLevel(), Icons.Default.BrightnessMedium, actions::setBrightness, Modifier.align(Alignment.CenterEnd).padding(end = 20.dp))
+        // ---- centre: previous · play/pause · next (one tap to pause; volume/brightness bars appear only while swiping) ----
+        if (!ui.buffering) Row(
+            Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Pj.circle).clickable { player.seekToPrevious(); ui.touch() }, Alignment.Center) {
+                Icon(Icons.Default.SkipPrevious, "Previous", Modifier.size(24.dp))
+            }
+            Box(
+                Modifier.size(64.dp).clip(CircleShape).background(Pj.circle)
+                    .clickable { if (player.isPlaying) player.pause() else player.play(); ui.touch() },
+                Alignment.Center,
+            ) { Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", Modifier.size(40.dp)) }
+            Box(Modifier.size(44.dp).clip(CircleShape).background(Pj.circle).clickable { player.seekToNext(); ui.touch() }, Alignment.Center) {
+                Icon(Icons.Default.SkipNext, "Next", Modifier.size(24.dp))
+            }
+        }
 
         // ---- bottom: seek bar, then transport ----
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -877,13 +936,6 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                 Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TopIcon(if (ui.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, "Mute") { actions.toggleMute(); ui.touch() }
                     RecordPill(ui, actions)
-                }
-                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    IconButton({ player.seekToPrevious(); ui.touch() }, Modifier.size(40.dp)) { Icon(Icons.Default.SkipPrevious, "Previous", Modifier.size(26.dp)) }
-                    IconButton({ if (player.isPlaying) player.pause() else player.play(); ui.touch() }, Modifier.size(48.dp)) {
-                        Icon(if (ui.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play/Pause", Modifier.size(36.dp))
-                    }
-                    IconButton({ player.seekToNext(); ui.touch() }, Modifier.size(40.dp)) { Icon(Icons.Default.SkipNext, "Next", Modifier.size(26.dp)) }
                 }
                 Row(Modifier.align(Alignment.CenterEnd), verticalAlignment = Alignment.CenterVertically) {
                     TopIcon(Icons.Default.AspectRatio, "Aspect") {
@@ -921,6 +973,7 @@ private fun PlayerSettingsDialog(ui: PlayerUiState, actions: PlayerActions) {
                 SettingRow(Icons.Default.Subtitles, "Subtitles") { close(); ui.showTracks = 2 }
                 SettingRow(Icons.Default.Translate, "Speech-to-Speech dub → Hindi", if (ui.dubOn) "On" else "Off") { close(); ui.showDubDialog = true }
                 SettingRow(Icons.Default.Visibility, "3D View", when (ui.stereoMode) { Stereo.TWO_SIDE -> "2 Side"; Stereo.ANAGLYPH -> "Red/Blue"; else -> "Off" }) { close(); ui.showStereo = true }
+                SettingRow(Icons.Default.GraphicEq, "Equalizer", if (Prefs.eqAuto) "Smart Auto" else "Manual") { close(); ui.showEq = true }
                 SettingRow(Icons.Default.Settings, "Decoder", if (ui.softwareDecoder) "Software" else "Hardware") { actions.toggleDecoder() }
                 SettingRow(Icons.Default.Headphones, "Audio only", if (ui.audioOnly) "On" else "Off") { actions.toggleAudioOnly() }
                 SettingRow(Icons.Default.CameraAlt, "Screenshot") { close(); actions.screenshot() }

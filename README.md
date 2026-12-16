@@ -10,6 +10,13 @@ Video + music + IPTV player for Android (Kotlin, Jetpack Compose, Media3) with *
 - **Tools** (Hub): File Transfer (Wi-Fi web server), Private Folder (PIN), Media Manager, Local Network streams (HTTP/HLS/DASH/RTSP/RTMP), Cloud Drive (system picker), Recycle Bin (Android 11+), Status Saver
 - **Video details**: container, codecs, resolution, fps, bitrates, HDR flag, audio & subtitle tracks, path, dates
 
+## Latest updates
+- Volume / brightness bars show only while you swipe; big centre play/pause with previous/next; smaller Record button
+- **Record** also works on **live** http(s) streams (HLS `.m3u8` with TS segments, or plain TS streams) → `.ts` in Movies/PJ Records. Encrypted or fMP4/CMAF HLS can't be recorded
+- Music: thin single-line seek bar; built-in **Equalizer** (presets, bands, bass boost, loudness) + **Smart Auto EQ** that picks a preset from the song's genre/title (music) or from the content / dubbing state (video). Also in the video player: ⚙ → Equalizer
+- Music: **Edit details & album art** (⋮ menu or long-press a song): title, artist, album, genre, year, art from the gallery or looked up online (iTunes Search + MusicBrainz / Cover Art Archive). Edits are stored inside PJ Player; the audio file itself isn't rewritten
+- Smaller "resume last video" button on the home screen
+
 ## Speech-to-speech dubbing → Hindi
 Open the player → translate button (settings icon → *Speech-to-Speech dub*). Source: English, Japanese, Chinese, Korean or Auto-detect.
 

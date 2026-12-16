@@ -113,4 +113,25 @@ object Prefs {
     var iptvJson: String
         get() = sp.getString("iptv", "[]") ?: "[]"
         set(v) { sp.edit().putString("iptv", v).apply() }
+
+    // ---- equalizer ----
+    var eqOn: Boolean
+        get() = sp.getBoolean("eqOn", true)
+        set(v) { sp.edit().putBoolean("eqOn", v).apply() }
+    var eqAuto: Boolean
+        get() = sp.getBoolean("eqAuto", true)
+        set(v) { sp.edit().putBoolean("eqAuto", v).apply() }
+    var eqPreset: String
+        get() = sp.getString("eqPreset", "Flat") ?: "Flat"
+        set(v) { sp.edit().putString("eqPreset", v).apply() }
+    /** Custom band levels in millibel, comma separated. */
+    var eqBands: String
+        get() = sp.getString("eqBands", "") ?: ""
+        set(v) { sp.edit().putString("eqBands", v).apply() }
+    var eqBass: Int
+        get() = sp.getInt("eqBass", 0)
+        set(v) { sp.edit().putInt("eqBass", v).apply() }
+    var eqLoud: Int
+        get() = sp.getInt("eqLoud", 0)
+        set(v) { sp.edit().putInt("eqLoud", v).apply() }
 }
