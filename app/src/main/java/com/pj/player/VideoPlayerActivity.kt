@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
@@ -137,6 +138,9 @@ class PlayerUiState {
     var recordStartWall by mutableLongStateOf(0L)
     var recordSecs by mutableLongStateOf(0L)
     var showEq by mutableStateOf(false)
+    var dubHold by mutableStateOf(false)
+    var dubInitial by mutableStateOf(false)
+    var dubRender by mutableStateOf(DubRenderer.State())
 
     // dialogs
     var showDubDialog by mutableStateOf(false)
@@ -202,6 +206,8 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     private var tickJob: Job? = null
     private val eq = EqController()
     private var liveRec: LiveRecorder? = null
+    private var dubWasPlaying = false
+    private var gapResume = false
     private val audio by lazy { getSystemService(AUDIO_SERVICE) as AudioManager }
 
     private val picker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -240,9 +246,22 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
 
         lifecycleScope.launch { vm.models.state.collect { ui.packState = it } }
         lifecycleScope.launch {
+            vm.dubbing.renderer.state.collect { st ->
+                ui.dubRender = st
+                val ready = st.phase == DubRenderer.Phase.READY || st.phase == DubRenderer.Phase.COMPLETE
+                if (ui.dubOn && vm.dubbing.batchActive && ready && ui.dubInitial) {
+                    ui.dubInitial = false; ui.dubHold = false      // first minutes are dubbed → start playing
+                    if (dubWasPlaying) player?.play()
+                }
+            }
+        }
+        lifecycleScope.launch {
             vm.dubbing.state.collect { st ->
                 ui.dubState = st
                 if (st.status == DubStatus.ERROR) { toast(st.detail.ifEmpty { "Dubbing failed" }); stopDub() }
+                else if (st.status == DubStatus.VOICE_MISSING && vm.dubbing.batchActive) {
+                    toast("Offline Hindi voice is missing — install it, then try again"); stopDub(); installVoice()
+                }
             }
         }
 
@@ -314,8 +333,18 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                         ui.recordSecs = (System.currentTimeMillis() - ui.recordStartWall) / 1000
                         liveRec?.error?.let { e -> toast(e); stopLive() }
                     }
+                    if (ui.dubOn && vm.dubbing.batchActive) {
+                        val pos = p.currentPosition
+                        vm.dubbing.tickBatch(pos, p.isPlaying, p.playbackParameters.speed)
+                        // if playback catches up with dubbing that isn't finished, hold again so voice and picture never drift
+                        if (!ui.dubInitial && ui.dubRender.phase == DubRenderer.Phase.READY) {
+                            val covered = vm.dubbing.renderer.isCovered(pos + 1500)
+                            if (!ui.dubHold && !covered) { gapResume = p.playWhenReady; p.pause(); ui.dubHold = true }
+                            else if (ui.dubHold && covered) { ui.dubHold = false; if (gapResume) p.play() }
+                        }
+                    }
                 }
-                delay(250)
+                delay(100)
             }
         }
     }
@@ -337,7 +366,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
             .also { p ->
                 p.setPlaybackSpeed(ui.speed)
                 p.repeatMode = ui.repeat
-                p.volume = if (ui.muted) 0f else 1f
+                p.volume = desiredVolume()
                 p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, ui.audioOnly).build()
                 vm.dubbing.attach(p)
@@ -355,14 +384,18 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                         if (state == Player.STATE_READY && pendingAutoDub) { pendingAutoDub = false; toggleDub() }
                     }
                     override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-                        if (ui.dubOn && (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) vm.dubbing.flush()
+                        if (ui.dubOn && (reason == Player.DISCONTINUITY_REASON_SEEK || reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT)) {
+                            if (vm.dubbing.batchActive) vm.dubbing.flushBatch() else vm.dubbing.flush()
+                        }
                     }
                     override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                         saveProgress()
                         item?.mediaMetadata?.title?.toString()?.let { ui.title = it }
                         item?.localConfiguration?.uri?.let { ui.uri = it; Prefs.lastVideoId = idOf(it) }
                         if (ui.recording) { if (ui.recordLive) stopLive() else ui.recording = false }
-                        if (ui.dubOn) vm.dubbing.flush()
+                        if (ui.dubOn) {
+                            if (vm.dubbing.batchActive) { stopDub(); toast("Dubbing turned off for the next video") } else vm.dubbing.flush()
+                        }
                         eq.refresh(autoEq().preset)
                     }
                     override fun onVideoSizeChanged(v: VideoSize) {
@@ -470,7 +503,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun toggleMute() {
         ui.muted = !ui.muted
         vm.dubbing.baseVolume = if (ui.muted) 0f else 1f
-        player?.volume = if (ui.muted) 0f else 1f
+        applyVolume()
     }
 
     override fun cast() {
@@ -564,6 +597,16 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     // ---------------------------------------------------------------- Dubbing (speech-to-speech)
     private fun dubConfig() = DubConfig(ui.dubMode, ui.dubSource, ui.dubEngine == 1, ui.provider, ui.apiKey, ui.apiModel)
 
+    /** Original audio is MUTED (balance 1 = dub only) while a pre-rendered dub plays. */
+    private fun desiredVolume(): Float = when {
+        ui.muted -> 0f
+        ui.dubOn && vm.dubbing.batchActive -> (1f - ui.dubBalance).coerceIn(0f, 0.7f)
+        else -> 1f
+    }
+
+    private fun applyVolume() { player?.volume = desiredVolume() }
+
+    /** Online (streaming) dubbing. */
     private fun startDub() {
         vm.dubbing.balance = ui.dubBalance
         vm.dubbing.baseVolume = if (ui.muted) 0f else 1f
@@ -573,9 +616,26 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         vm.dubbing.start(dubConfig())
     }
 
+    /** Offline dubbing: hold on a "please wait" screen while the first ~2½ minutes are dubbed, then play with the dub. */
+    private fun startBatchDub() {
+        val p = player ?: return
+        val u = ui.uri ?: return
+        val dur = p.duration
+        if (dur <= 0 || dur == C.TIME_UNSET) { toast("Video isn't ready yet"); return }
+        if (u.scheme == "http" || u.scheme == "https") { toast("Offline dubbing needs a local video file"); return }
+        dubWasPlaying = p.playWhenReady
+        p.pause()
+        ui.dubOn = true; ui.dubHold = true; ui.dubInitial = true
+        vm.dubbing.attach(p)
+        vm.dubbing.startBatch(u, dur, p.currentPosition, ui.dubSource)
+        applyVolume()
+        eq.refresh(autoEq().preset)
+    }
+
     private fun stopDub() {
         vm.dubbing.stop()
-        ui.dubOn = false
+        ui.dubOn = false; ui.dubHold = false; ui.dubInitial = false
+        applyVolume()
         eq.refresh(autoEq().preset)
     }
 
@@ -589,14 +649,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         if (need.none { vm.models.isVoskInstalled(it) }) {
             toast("Download the offline language pack first"); ui.showDubDialog = true; return
         }
-        if (ui.dubEngine == 1) {
-            if (!AndroidOnDeviceRecognizer.isSupported(this)) {
-                toast("Android on-device recognition needs Android 13+ — using Vosk"); ui.dubEngine = 0; Prefs.dubEngine = 0
-            } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                micPerm.launch(Manifest.permission.RECORD_AUDIO); return
-            }
-        }
-        startDub()
+        startBatchDub()
     }
 
     override fun setDubMode(m: DubMode) { ui.dubMode = m; Prefs.dubMode = if (m == DubMode.ONLINE) 1 else 0 }
@@ -605,7 +658,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun setProvider(p: OnlineProvider) { ui.provider = p; Prefs.dubProvider = if (p == OnlineProvider.OPENAI) 1 else 0 }
     override fun setApiKey(k: String) { ui.apiKey = k; Prefs.apiKey = k }
     override fun setApiModel(m: String) { ui.apiModel = m; Prefs.apiModel = m }
-    override fun setBalance(b: Float) { ui.dubBalance = b; Prefs.dubBalance = b; vm.dubbing.updateBalance(b) }
+    override fun setBalance(b: Float) { ui.dubBalance = b; Prefs.dubBalance = b; vm.dubbing.updateBalance(b); applyVolume() }
     override fun downloadPack() {
         vm.downloadPack(if (ui.dubSource == "auto") listOf("en", "ja", "zh", "ko") else listOf(ui.dubSource))
     }
@@ -731,6 +784,7 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
             ) { Icon(Icons.Default.LockOpen, "Unlock", tint = Color.White, modifier = Modifier.size(22.dp)) }
         }
 
+        if (ui.dubOn && ui.dubHold) DubHoldOverlay(ui, actions)
         if (ui.showSettings) PlayerSettingsDialog(ui, actions)
         if (ui.showDubDialog) DubDialog(ui, actions)
         if (ui.showStereo) StereoDialog(ui)
@@ -877,7 +931,7 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                 if (ui.isLive) LiveBadge()
                 Box {
                     Box(
-                        Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).border(1.5.dp, Color.White, RoundedCornerShape(8.dp))
+                        Modifier.size(32.dp).clip(RoundedCornerShape(8.dp))
                             .clickable { speedMenu = true; ui.touch() },
                         Alignment.Center,
                     ) { Text(speedLabel(ui.speed), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
@@ -1016,12 +1070,11 @@ private fun DubDialog(ui: PlayerUiState, actions: PlayerActions) {
                         DUB_SOURCES.forEach { (c, l) -> FilterChip(ui.dubSource == c, { actions.setDubSource(c) }, { Text(l) }) }
                     }
                     Text("Target language: हिन्दी (Hindi)", fontSize = 13.sp)
-                    Text("Speech recognition engine", fontSize = 12.sp, color = Pj.dim)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(ui.dubEngine == 0, { actions.setDubEngine(0) }, { Text("Vosk (any Android)") })
-                        FilterChip(ui.dubEngine == 1, { actions.setDubEngine(1) }, { Text("Android on-device") })
-                    }
-                    if (ui.dubEngine == 1) Text("Android 13+ and microphone permission; one fixed source language.", fontSize = 11.sp, color = Pj.dim)
+                    Text(
+                        "Offline dubbing is prepared before playback (about 2–3 minutes), then the video plays with the Hindi voice and the original audio muted. " +
+                            "It uses Vosk speech recognition, so it works on any Android version.",
+                        fontSize = 11.sp, color = Pj.dim,
+                    )
                     installed.forEach { (l, ok) ->
                         Text(
                             (if (ok) "✓ " else "✗ ") + langName(l) + " speech model" + if (ok) " installed" else " not installed",
@@ -1198,4 +1251,37 @@ private fun rememberThumbnail(uri: Uri?, posMs: Long?): Bitmap? {
         } ?: bmp
     }
     return bmp
+}
+
+
+/** Full-screen hold while the dub is being prepared (and again if playback ever catches up with it). */
+@Composable
+private fun DubHoldOverlay(ui: PlayerUiState, actions: PlayerActions) {
+    val r = ui.dubRender
+    val initial = ui.dubInitial
+    Box(
+        Modifier.fillMaxSize().background(Color(0xF007041A)).pointerInput(Unit) { detectTapGestures { } },
+        Alignment.Center,
+    ) {
+        Column(Modifier.padding(32.dp).widthIn(max = 380.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = Pj.blue)
+            Spacer(Modifier.height(18.dp))
+            Text("Please wait — Dubbing in process…", fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(
+                if (initial) r.message.ifEmpty { "Starting…" } else "Catching up with the picture…",
+                fontSize = 13.sp, color = Pj.dim, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp, bottom = 14.dp),
+            )
+            LinearProgressIndicator(
+                progress = { if (initial) r.progress else if (r.totalWindows > 0) r.doneWindows.toFloat() / r.totalWindows else 0f },
+                modifier = Modifier.fillMaxWidth(), color = Pj.blue,
+            )
+            Text("Dubbed ${r.percent}%", fontSize = 12.sp, color = Pj.dim, modifier = Modifier.padding(top = 6.dp))
+            Text(
+                "The Hindi dub is prepared first so the voice always matches the video. This usually takes 2–3 minutes; " +
+                    "the video then plays with the original audio muted.",
+                fontSize = 11.sp, color = Pj.dim, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp),
+            )
+            TextButton({ actions.toggleDub() }, Modifier.padding(top = 8.dp)) { Text("Cancel") }
+        }
+    }
 }

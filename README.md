@@ -10,6 +10,13 @@ Video + music + IPTV player for Android (Kotlin, Jetpack Compose, Media3) with *
 - **Tools** (Hub): File Transfer (Wi-Fi web server), Private Folder (PIN), Media Manager, Local Network streams (HTTP/HLS/DASH/RTSP/RTMP), Cloud Drive (system picker), Recycle Bin (Android 11+), Status Saver
 - **Video details**: container, codecs, resolution, fps, bitrates, HDR flag, audio & subtitle tracks, path, dates
 
+## Latest updates (round 2)
+- **Offline dubbing is now pre-rendered**: a "Please wait — Dubbing in process…" screen holds playback while the first ~2½ minutes are dubbed (male / female Hindi voices by pitch), then the video plays with the **original audio muted** and the dub placed at the exact video timestamps. The rest keeps dubbing in the background; if playback ever catches up, it holds again. Results are cached per video. (Online streaming mode stays real-time.)
+- **Edit details & album art now writes into the audio file** (MP3, M4A/AAC, FLAC, OGG…) using jaudiotagger; Android asks permission once per file. A copy is also kept inside PJ Player
+- Music bottom bar restyled (rounded grey bar, larger rounded icons, small format chip with "AAC LC" detail)
+- Playback-speed button has no outline
+- IPTV tab ships with a default playlist named "IPTV" → https://iptv-org.github.io/iptv/index.m3u
+
 ## Latest updates
 - Volume / brightness bars show only while you swipe; big centre play/pause with previous/next; smaller Record button
 - **Record** also works on **live** http(s) streams (HLS `.m3u8` with TS segments, or plain TS streams) → `.ts` in Movies/PJ Records. Encrypted or fMP4/CMAF HLS can't be recorded

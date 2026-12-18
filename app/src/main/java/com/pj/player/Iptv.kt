@@ -47,7 +47,19 @@ data class IptvChannel(val name: String, val url: String, val group: String, val
 data class IptvPlaylist(val id: String, val name: String, val kind: String, val source: String, val user: String = "", val pass: String = "")
 
 object IptvStore {
+    const val DEFAULT_URL = "https://iptv-org.github.io/iptv/index.m3u"
     private val cache = HashMap<String, List<IptvChannel>>()
+
+    /** Same as [playlists], but adds the built-in "IPTV" playlist the first time. */
+    fun playlistsWithDefault(): List<IptvPlaylist> {
+        val l = playlists()
+        if (Prefs.iptvSeeded) return l
+        Prefs.iptvSeeded = true
+        if (l.any { it.source == DEFAULT_URL }) return l
+        val next = listOf(IptvPlaylist("default", "IPTV", "m3u", DEFAULT_URL)) + l
+        save(next)
+        return next
+    }
 
     fun playlists(): List<IptvPlaylist> = runCatching {
         val a = JSONArray(Prefs.iptvJson)
@@ -126,7 +138,7 @@ object M3uParser {
 fun IptvTab() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var lists by remember { mutableStateOf(IptvStore.playlists()) }
+    var lists by remember { mutableStateOf(IptvStore.playlistsWithDefault()) }
     var selected by remember { mutableStateOf(lists.firstOrNull()?.id) }
     var channels by remember { mutableStateOf<List<IptvChannel>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }

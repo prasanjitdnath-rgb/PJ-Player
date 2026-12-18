@@ -59,6 +59,7 @@ dependencies {
 
     // Live dubbing
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("net.jthink:jaudiotagger:3.0.1")                // writes tags + cover art into audio files
     implementation("com.google.mlkit:language-id:17.0.6")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")           // streaming STS WebSocket (Gemini Live / OpenAI Realtime)
     implementation("com.alphacephei:vosk-android:0.3.47")

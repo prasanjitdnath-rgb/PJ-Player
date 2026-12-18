@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -164,7 +165,11 @@ private fun formatLabel(p: ExoPlayer): String {
     if (f.bitrate > 0) parts += "${f.bitrate / 1000} KBPS"
     f.sampleMimeType?.let {
         parts += when (it) {
-            "audio/mpeg" -> "MP3"; "audio/mp4a-latm" -> "AAC"; "audio/flac" -> "FLAC"
+            "audio/mpeg" -> "MP3"; "audio/mp4a-latm" -> when {
+                (f.codecs ?: "").startsWith("mp4a.40.2") -> "AAC LC"
+                (f.codecs ?: "").startsWith("mp4a.40.5") || (f.codecs ?: "").startsWith("mp4a.40.29") -> "HE-AAC"
+                else -> "AAC"
+            }; "audio/flac" -> "FLAC"
             else -> it.substringAfter('/').uppercase()
         }
     }
@@ -289,20 +294,20 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
         }
         if (fmt.isNotEmpty()) {
             Text(
-                fmt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.1f)).padding(horizontal = 14.dp, vertical = 6.dp),
+                fmt, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.07f)).padding(horizontal = 14.dp, vertical = 5.dp),
             )
         }
         Spacer(Modifier.height(12.dp))
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(Color(0x66000000)).padding(vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Color(0xFF1C1C1C)).padding(vertical = 16.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarIcon(Icons.Default.GridView) { dialog = 1 }
-            BarIcon(Icons.Default.Equalizer) { showEq = true }
-            BarIcon(Icons.Default.Search) { dialog = 2 }
-            BarIcon(Icons.AutoMirrored.Filled.QueueMusic) { dialog = 3 }
+            BarIcon(Icons.Rounded.GridView) { dialog = 1 }
+            BarIcon(Icons.Rounded.Equalizer) { showEq = true }
+            BarIcon(Icons.Rounded.Search) { dialog = 2 }
+            BarIcon(Icons.Rounded.Menu) { dialog = 3 }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -362,7 +367,7 @@ private fun RoundCtl(icon: ImageVector, size: androidx.compose.ui.unit.Dp, iconS
 
 @Composable
 private fun BarIcon(icon: ImageVector, onClick: () -> Unit) {
-    IconButton(onClick) { Icon(icon, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(28.dp)) }
+    IconButton(onClick) { Icon(icon, null, tint = Color(0xFF9E9E9E), modifier = Modifier.size(34.dp)) }
 }
 
 /** Waveform-style seek bar (bar heights are decorative; progress and seeking are real). */

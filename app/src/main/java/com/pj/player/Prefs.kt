@@ -65,8 +65,8 @@ object Prefs {
         set(v) { sp.edit().putInt("dubEngine", v).apply() }
     /** 0 = original audio, 1 = dubbed voice. */
     var dubBalance: Float
-        get() = sp.getFloat("dubBalance", 0.85f)
-        set(v) { sp.edit().putFloat("dubBalance", v).apply() }
+        get() = sp.getFloat("dubBalance1", 1f)
+        set(v) { sp.edit().putFloat("dubBalance1", v).apply() }
     /** 0 = auto (by video shape), 1 = sensor, 2 = landscape, 3 = portrait. */
     var orientationMode: Int
         get() = sp.getInt("orientation", 0)
@@ -134,4 +134,8 @@ object Prefs {
     var eqLoud: Int
         get() = sp.getInt("eqLoud", 0)
         set(v) { sp.edit().putInt("eqLoud", v).apply() }
+
+    var iptvSeeded: Boolean
+        get() = sp.getBoolean("iptvSeeded", false)
+        set(v) { sp.edit().putBoolean("iptvSeeded", v).apply() }
 }

@@ -1,5 +1,6 @@
 package com.pj.player
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -7,6 +8,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -198,6 +200,15 @@ fun TagEditorDialog(item: AudioItem, onDismiss: () -> Unit) {
     var preview by remember { mutableStateOf<Bitmap?>(null) }
     var results by remember { mutableStateOf<List<WebTrack>?>(null) }
     var searching by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var pendingWrite by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) pendingWrite?.invoke()
+        else {
+            Toast.makeText(ctx, "Permission denied — saved inside PJ Player only", Toast.LENGTH_LONG).show()
+            saving = false; onDismiss()
+        }
+    }
 
     LaunchedEffect(item.id) { preview = withContext(Dispatchers.IO) { loadAudioArt(ctx, item, 300) } }
 
@@ -257,15 +268,36 @@ fun TagEditorDialog(item: AudioItem, onDismiss: () -> Unit) {
                 OutlinedTextField(album, { album = it }, singleLine = true, label = { Text("Album") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(genre, { genre = it }, singleLine = true, label = { Text("Genre") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(year, { year = it.filter { c -> c.isDigit() }.take(4) }, singleLine = true, label = { Text("Year") }, modifier = Modifier.fillMaxWidth())
-                Text("Saved inside PJ Player — the audio file itself isn't changed.", fontSize = 11.sp, color = Pj.dim)
+                Text("Written into the audio file itself (Android may ask for permission once). A copy is also kept in PJ Player.", fontSize = 11.sp, color = Pj.dim)
             }
         },
         confirmButton = {
-            TextButton({
-                MusicTags.save(item.id, MusicTags.Tag(title.trim(), artist.trim(), album.trim(), genre.trim(), year.trim()), artBytes)
-                Toast.makeText(ctx, "Saved", Toast.LENGTH_SHORT).show()
-                onDismiss()
-            }) { Text("Save") }
+            TextButton(
+                {
+                    val tag = MusicTags.Tag(title.trim(), artist.trim(), album.trim(), genre.trim(), year.trim())
+                    MusicTags.save(item.id, tag, artBytes)          // always keep it inside PJ Player too
+                    MusicHub.pause()                                 // the file is about to be replaced
+                    saving = true
+                    scope.launch {
+                        val request = withContext(Dispatchers.IO) { TagWriter.accessRequest(ctx, item.uri) }
+                        val doWrite: () -> Unit = {
+                            scope.launch {
+                                val err = withContext(Dispatchers.IO) { TagWriter.write(ctx, item.uri, tag, artBytes) }
+                                Toast.makeText(
+                                    ctx,
+                                    if (err == null) "Saved into the audio file" else "Couldn't edit the file ($err) — saved inside PJ Player",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                saving = false
+                                onDismiss()
+                            }
+                        }
+                        if (request != null) { pendingWrite = doWrite; permission.launch(IntentSenderRequest.Builder(request).build()) }
+                        else doWrite()
+                    }
+                },
+                enabled = !saving,
+            ) { Text(if (saving) "Saving…" else "Save") }
         },
         dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
     )

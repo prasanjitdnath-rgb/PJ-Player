@@ -1,6 +1,7 @@
 package com.pj.player
 
 import android.app.Application
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
@@ -75,6 +76,12 @@ class DubbingManager(
     private val translator = MlKitOfflineTranslator()
     private val langId = LanguageDetector()
 
+    /** Pre-rendered offline dubbing (see DubRender.kt). */
+    val renderer = DubRenderer(app, scope, models, translator, langId)
+    private val playback = DubPlayback(scope)
+    @Volatile var batchActive = false
+        private set
+
     private var player: ExoPlayer? = null
     @Volatile private var engine: StsEngine? = null
     private var startJob: Job? = null
@@ -85,6 +92,20 @@ class DubbingManager(
     /** 0 = original only … 1 = dubbed only. */
     @Volatile var balance = 0.85f
     @Volatile var baseVolume = 1f
+
+    init {
+        scope.launch {
+            renderer.state.collect { st ->
+                if (!batchActive) return@collect
+                when (st.phase) {
+                    DubRenderer.Phase.PREPARING -> status(DubStatus.LOADING, st.message, st.lang)
+                    DubRenderer.Phase.READY, DubRenderer.Phase.COMPLETE -> status(DubStatus.DUBBING, "", st.lang)
+                    DubRenderer.Phase.ERROR -> status(if (st.voiceMissing) DubStatus.VOICE_MISSING else DubStatus.ERROR, st.error ?: "Dubbing failed", st.lang)
+                    DubRenderer.Phase.IDLE -> {}
+                }
+            }
+        }
+    }
 
     fun attach(p: ExoPlayer?) { player = p }
 
@@ -136,8 +157,26 @@ class DubbingManager(
         }
     }
 
-    /** Call on seek, pause and track changes. */
+    // ---- offline: pre-rendered dub ----
+    fun startBatch(uri: Uri, durationMs: Long, startPosMs: Long, source: String) {
+        stop()
+        batchActive = true
+        status(DubStatus.LOADING, "Dubbing in process…")
+        renderer.start(uri, durationMs, startPosMs, source)
+    }
+
+    /** Call ~10×/second with the ExoPlayer position. */
+    fun tickBatch(posMs: Long, playing: Boolean, speed: Float) {
+        if (!batchActive) return
+        renderer.focus(posMs)
+        playback.tick(posMs, playing, speed, renderer.clips)
+    }
+
+    fun flushBatch() { playback.flush() }
+
+    /** Call on seek, pause and track changes (live / streaming mode). */
     fun flush() {
+        if (batchActive) return
         engine?.flush()
         processor.clearBuffers()
         speakingNow = false
@@ -146,6 +185,9 @@ class DubbingManager(
 
     fun stop() {
         startToken++
+        batchActive = false
+        renderer.stop()
+        playback.release()
         processor.rawSink = null
         startJob?.cancel(); startJob = null
         engine?.stop(); engine = null
