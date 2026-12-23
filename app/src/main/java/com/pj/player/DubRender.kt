@@ -211,7 +211,7 @@ class DubRenderer(
 
     companion object {
         const val WIN_MS = 30_000L
-        const val INITIAL_MS = 150_000L   // ≈ 2½ minutes are dubbed before playback starts
+        const val INITIAL_MS = 60_000L    // start after about one minute is dubbed; the rest continues in the background
         const val MALE_F0_MAX = 165f
     }
 
@@ -265,7 +265,7 @@ class DubRenderer(
                 lang = if (source == "auto") detectLanguage(startPosMs) else source
                 check(models.isVoskInstalled(lang)) { "Speech model for ${langName(lang)} is not installed" }
                 val key = "${uri.toString().hashCode()}_$durationMs"
-                dir = File(ctx.cacheDir, "dub/$key-$lang").apply { mkdirs() }
+                dir = File(ctx.cacheDir, "dub/$key-$lang-v2").apply { mkdirs() }
                 if (!initTts()) return@launch
                 emit(Phase.PREPARING, 0f, "Preparing ${langName(lang)} → Hindi…")
 
@@ -333,18 +333,21 @@ class DubRenderer(
         val jf = File(dir, "w$idx.json")
         if (jf.exists() && loadClips(jf)) { done += idx; return }
 
-        val pcm = AudioDecoder.decode(ctx, uri, s, e)
-        val segs = recognize(pcm, lang)
+        val from = maxOf(0L, s - 2000)
+        val pcm = AudioDecoder.decode(ctx, uri, from, minOf(durationMs, e + 5000))
+        // keep only sentences that START in this window (times become window-relative)
+        val all = recognize(pcm, lang).map { Seg(from + it.startMs - s, from + it.endMs - s, it.text) }
+        val segs = all.filter { it.startMs >= 0 && it.startMs < e - s }
         val list = ArrayList<DubClip>()
         for ((i, sg) in segs.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val f0 = PitchGender.medianF0(pcm, sg.startMs, sg.endMs)
+            val f0 = PitchGender.medianF0(pcm, sg.startMs + s - from, sg.endMs + s - from)
             val male = f0?.let { it < MALE_F0_MAX } ?: lastMale
             lastMale = male
             val text = if (lang == "zh" || lang == "ja") sg.text.replace(" ", "") else sg.text
             val hindi = translator.translate(text, lang, "hi").trim()
             if (hindi.isBlank()) continue
-            val slotEnd = if (i + 1 < segs.size) segs[i + 1].startMs else (e - s)
+            val slotEnd = all.firstOrNull { it.startMs > sg.startMs }?.startMs ?: (sg.endMs + 2000)
             val slot = (slotEnd - sg.startMs).coerceAtLeast(600)
             val f = File(dir, "c${idx}_$i.wav")
             if (!synth(hindi, male, 1f, f)) continue
@@ -369,11 +372,15 @@ class DubRenderer(
             val arr = JSONObject(json).optJSONArray("result") ?: return
             if (arr.length() == 0) return
             val words = (0 until arr.length()).map { arr.getJSONObject(it) }
-            val text = words.joinToString(joiner) { it.getString("word") }.trim()
-            if (text.isNotEmpty()) segs += Seg(
-                (words.first().getDouble("start") * 1000).toLong(),
-                (words.last().getDouble("end") * 1000).toLong(), text,
-            )
+            fun ms(i: Int, k: String) = (words[i].getDouble(k) * 1000).toLong()
+            var first = 0
+            for (i in words.indices) {
+                if (i == words.lastIndex || ms(i + 1, "start") - ms(i, "end") > 500 || ms(i, "end") - ms(first, "start") > 7000) {
+                    val text = words.subList(first, i + 1).joinToString(joiner) { it.getString("word") }.trim()
+                    if (text.isNotEmpty()) segs += Seg(ms(first, "start"), ms(i, "end"), text)
+                    first = i + 1
+                }
+            }
         }
         var off = 0
         while (off < pcm.size) {

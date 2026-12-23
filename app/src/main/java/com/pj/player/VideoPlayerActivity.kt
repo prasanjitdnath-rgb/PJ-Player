@@ -143,7 +143,6 @@ class PlayerUiState {
     var dubRender by mutableStateOf(DubRenderer.State())
 
     // dialogs
-    var showDubDialog by mutableStateOf(false)
     var showSettings by mutableStateOf(false)
     var showTracks by mutableIntStateOf(0) // 1 audio, 2 subtitles
     var showInfo by mutableStateOf(false)
@@ -597,10 +596,9 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     // ---------------------------------------------------------------- Dubbing (speech-to-speech)
     private fun dubConfig() = DubConfig(ui.dubMode, ui.dubSource, ui.dubEngine == 1, ui.provider, ui.apiKey, ui.apiModel)
 
-    /** Original audio is MUTED (balance 1 = dub only) while a pre-rendered dub plays. */
+    /** While dubbing, the processor removes the original voice, so the player stays at full volume. */
     private fun desiredVolume(): Float = when {
         ui.muted -> 0f
-        ui.dubOn && vm.dubbing.batchActive -> (1f - ui.dubBalance).coerceIn(0f, 0.7f)
         else -> 1f
     }
 
@@ -642,12 +640,12 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun toggleDub() {
         if (ui.dubOn) { stopDub(); return }
         if (ui.dubMode == DubMode.ONLINE) {
-            if (ui.apiKey.isBlank()) { toast("Enter your API key first"); ui.showDubDialog = true; return }
+            if (ui.apiKey.isBlank()) { toast("Add your API key in app Settings → Dubbing"); return }
             startDub(); return
         }
         val need = if (ui.dubSource == "auto") listOf("en", "ja", "zh", "ko") else listOf(ui.dubSource)
         if (need.none { vm.models.isVoskInstalled(it) }) {
-            toast("Download the offline language pack first"); ui.showDubDialog = true; return
+            toast("Download the language pack in app Settings → Dubbing"); return
         }
         startBatchDub()
     }
@@ -786,7 +784,6 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
 
         if (ui.dubOn && ui.dubHold) DubHoldOverlay(ui, actions)
         if (ui.showSettings) PlayerSettingsDialog(ui, actions)
-        if (ui.showDubDialog) DubDialog(ui, actions)
         if (ui.showStereo) StereoDialog(ui)
         if (ui.showEq) EqualizerDialog(actions.equalizer(), actions.autoEq()) { ui.showEq = false }
         if (ui.showTracks != 0) TrackDialog(player, if (ui.showTracks == 1) C.TRACK_TYPE_AUDIO else C.TRACK_TYPE_TEXT) { ui.showTracks = 0 }
@@ -1025,7 +1022,12 @@ private fun PlayerSettingsDialog(ui: PlayerUiState, actions: PlayerActions) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 SettingRow(Icons.Default.MusicNote, "Audio track") { close(); ui.showTracks = 1 }
                 SettingRow(Icons.Default.Subtitles, "Subtitles") { close(); ui.showTracks = 2 }
-                SettingRow(Icons.Default.Translate, "Speech-to-Speech dub → Hindi", if (ui.dubOn) "On" else "Off") { close(); ui.showDubDialog = true }
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Translate, null)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Hindi dubbing", Modifier.weight(1f))
+                    Switch(ui.dubOn, { close(); actions.toggleDub() })
+                }
                 SettingRow(Icons.Default.Visibility, "3D View", when (ui.stereoMode) { Stereo.TWO_SIDE -> "2 Side"; Stereo.ANAGLYPH -> "Red/Blue"; else -> "Off" }) { close(); ui.showStereo = true }
                 SettingRow(Icons.Default.GraphicEq, "Equalizer", if (Prefs.eqAuto) "Smart Auto" else "Manual") { close(); ui.showEq = true }
                 SettingRow(Icons.Default.Settings, "Decoder", if (ui.softwareDecoder) "Software" else "Hardware") { actions.toggleDecoder() }
@@ -1040,90 +1042,6 @@ private fun PlayerSettingsDialog(ui: PlayerUiState, actions: PlayerActions) {
             }
         },
         confirmButton = { TextButton(::close) { Text("Close") } },
-    )
-}
-
-@Composable
-private fun DubDialog(ui: PlayerUiState, actions: PlayerActions) {
-    val pack = ui.packState
-    val langs = if (ui.dubSource == "auto") listOf("en", "ja", "zh", "ko") else listOf(ui.dubSource)
-    val installed = remember(ui.dubSource, pack) { langs.associateWith { actions.isVoskInstalled(it) } }
-    var key by remember { mutableStateOf(ui.apiKey) }
-    var model by remember { mutableStateOf(ui.apiModel) }
-    AlertDialog(
-        onDismissRequest = { ui.showDubDialog = false },
-        title = { Text("Speech-to-Speech dub → हिन्दी") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Dub this video", Modifier.weight(1f), fontSize = 15.sp)
-                    Switch(ui.dubOn, { actions.toggleDub() })
-                }
-                Text("Mode", fontSize = 12.sp, color = Pj.dim)
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(ui.dubMode == DubMode.OFFLINE, { actions.setDubMode(DubMode.OFFLINE) }, { Text("Offline (on-device)") })
-                    FilterChip(ui.dubMode == DubMode.ONLINE, { actions.setDubMode(DubMode.ONLINE) }, { Text("Online (streaming)") })
-                }
-                if (ui.dubMode == DubMode.OFFLINE) {
-                    Text("Source language", fontSize = 12.sp, color = Pj.dim)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DUB_SOURCES.forEach { (c, l) -> FilterChip(ui.dubSource == c, { actions.setDubSource(c) }, { Text(l) }) }
-                    }
-                    Text("Target language: हिन्दी (Hindi)", fontSize = 13.sp)
-                    Text(
-                        "Offline dubbing is prepared before playback (about 2–3 minutes), then the video plays with the Hindi voice and the original audio muted. " +
-                            "It uses Vosk speech recognition, so it works on any Android version.",
-                        fontSize = 11.sp, color = Pj.dim,
-                    )
-                    installed.forEach { (l, ok) ->
-                        Text(
-                            (if (ok) "✓ " else "✗ ") + langName(l) + " speech model" + if (ok) " installed" else " not installed",
-                            fontSize = 13.sp, color = if (ok) Color(0xFF66BB6A) else Pj.red,
-                        )
-                    }
-                    if (pack.running) {
-                        LinearProgressIndicator(progress = { pack.progress }, modifier = Modifier.fillMaxWidth(), color = Pj.blue)
-                        Text(pack.label, fontSize = 12.sp)
-                        TextButton({ actions.cancelDownload() }) { Text("Cancel download") }
-                    } else {
-                        Button({ actions.downloadPack() }, Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download offline pack")
-                        }
-                        pack.error?.let { Text(it, color = Pj.red, fontSize = 12.sp) }
-                        if (pack.label.isNotEmpty() && pack.error == null) Text(pack.label, fontSize = 12.sp)
-                    }
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        langs.firstOrNull { it in VOSK_MODELS }?.let { l -> TextButton({ actions.openUrl(voskModelUrl(l)) }) { Text("Direct link (.zip)") } }
-                        TextButton({ actions.openUrl(VOSK_MODELS_PAGE) }) { Text("All models") }
-                        TextButton({ actions.installVoice() }) { Text("Install Hindi voice") }
-                    }
-                } else {
-                    Text("Provider", fontSize = 12.sp, color = Pj.dim)
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(ui.provider == OnlineProvider.GEMINI, { actions.setProvider(OnlineProvider.GEMINI) }, { Text("Gemini Live") })
-                        FilterChip(ui.provider == OnlineProvider.OPENAI, { actions.setProvider(OnlineProvider.OPENAI) }, { Text("OpenAI Realtime") })
-                    }
-                    OutlinedTextField(
-                        key, { key = it; actions.setApiKey(it.trim()) }, singleLine = true, label = { Text("API key") },
-                        visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        model, { model = it; actions.setApiModel(it.trim()) }, singleLine = true,
-                        label = { Text("Model (blank = ${if (ui.provider == OnlineProvider.GEMINI) DEFAULT_GEMINI_MODEL else DEFAULT_OPENAI_MODEL})") },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    TextButton({ actions.openUrl(if (ui.provider == OnlineProvider.GEMINI) "https://aistudio.google.com/apikey" else "https://platform.openai.com/api-keys") }) { Text("Get an API key") }
-                    Text(
-                        "Streams the video's audio to the provider and plays the Hindi voice it returns. Uses your key and data; " +
-                            "model names change, so update the Model field if the connection is refused.",
-                        fontSize = 11.sp, color = Pj.dim,
-                    )
-                }
-                Text("Original ↔ Dubbed volume", fontSize = 12.sp, color = Pj.dim)
-                Slider(ui.dubBalance, { actions.setBalance(it) }, valueRange = 0.3f..1f)
-            }
-        },
-        confirmButton = { TextButton({ ui.showDubDialog = false }) { Text("Done") } },
     )
 }
 
@@ -1277,7 +1195,7 @@ private fun DubHoldOverlay(ui: PlayerUiState, actions: PlayerActions) {
             )
             Text("Dubbed ${r.percent}%", fontSize = 12.sp, color = Pj.dim, modifier = Modifier.padding(top = 6.dp))
             Text(
-                "The Hindi dub is prepared first so the voice always matches the video. This usually takes 2–3 minutes; " +
+                "The Hindi dub is prepared first so the voice always matches the video. This usually takes about a minute; " +
                     "the video then plays with the original audio muted.",
                 fontSize = 11.sp, color = Pj.dim, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp),
             )

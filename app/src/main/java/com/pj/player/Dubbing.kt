@@ -120,7 +120,7 @@ class DubbingManager(
     override fun speaking(on: Boolean) { speakingNow = on; main.post { duck(on) } }
     override fun dubVolume(): Float = (0.5f + 0.5f * balance).coerceIn(0.5f, 1f)
 
-    private fun duckLevel() = (1f - balance).coerceIn(0f, 0.6f) * baseVolume
+    private fun duckLevel() = baseVolume   // original voice is removed by the processor; music stays
 
     private fun duck(on: Boolean) {
         duckJob?.cancel()
@@ -136,6 +136,7 @@ class DubbingManager(
     // ---- control ----
     fun start(cfg: DubConfig) {
         stop()
+        processor.removeVocals = true
         status(DubStatus.LOADING, "Preparing…")
         val token = ++startToken
         startJob = scope.launch(Dispatchers.Default) {
@@ -161,6 +162,7 @@ class DubbingManager(
     fun startBatch(uri: Uri, durationMs: Long, startPosMs: Long, source: String) {
         stop()
         batchActive = true
+        processor.removeVocals = true
         status(DubStatus.LOADING, "Dubbing in process…")
         renderer.start(uri, durationMs, startPosMs, source)
     }
@@ -186,6 +188,7 @@ class DubbingManager(
     fun stop() {
         startToken++
         batchActive = false
+        processor.removeVocals = false
         renderer.stop()
         playback.release()
         processor.rawSink = null

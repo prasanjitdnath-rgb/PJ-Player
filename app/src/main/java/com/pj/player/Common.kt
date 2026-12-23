@@ -37,13 +37,14 @@ import kotlinx.coroutines.withContext
 data class AudioItem(
     val id: Long, val uri: Uri, val title: String, val artist: String, val album: String, val durationMs: Long,
     val genre: String = "",
+    val folder: String = "",
 )
 
 object AudioRepository {
     fun load(ctx: Context): List<AudioItem> {
         val proj = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA,
         )
         val out = ArrayList<AudioItem>()
         ctx.contentResolver.query(
@@ -57,6 +58,7 @@ object AudioRepository {
                 out += AudioItem(
                     id, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id),
                     c.getString(1) ?: "Unknown", artist, c.getString(3) ?: "", c.getLong(4),
+                    folder = c.getString(5)?.substringBeforeLast('/') ?: "",
                 )
             }
         }

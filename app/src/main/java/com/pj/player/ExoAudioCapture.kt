@@ -30,6 +30,9 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
     @Volatile var rawSink: ((ShortArray) -> Unit)? = null
 
     @Volatile private var channels = 2
+    /** True while dubbing: strip the original voice and keep the background. */
+    @Volatile var removeVocals = false
+    private val remover = VocalRemover()
     private val resampler = StreamResampler()
     private val lock = Any()
 
@@ -40,6 +43,7 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         channels = max(1, inputAudioFormat.channelCount)
         synchronized(lock) { resampler.configure(inputAudioFormat.sampleRate) }
+        remover.configure(inputAudioFormat.sampleRate)
         return inputAudioFormat // pass-through
     }
 
@@ -49,7 +53,7 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
         val sink = rawSink
         if (sink != null) tap(inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN), size, sink)
         val out = replaceOutputBuffer(size)
-        out.put(inputBuffer)
+        if (removeVocals) remover.process(inputBuffer, out, channels) else out.put(inputBuffer)
         out.flip()
     }
 
@@ -68,7 +72,55 @@ class ExoAudioCaptureProcessor : BaseAudioProcessor() {
         if (r.isNotEmpty()) sink(r)
     }
 
-    override fun onFlush() { clearBuffers() }
+    override fun onFlush() { clearBuffers(); remover.reset() }
+}
+
+/**
+ * Speech is mixed in the centre. 5.1/7.1: mute the centre channel. Stereo: keep the side signal (L−R) plus the
+ * centre's deep bass and top end. Mono can't be separated, so only bass and treble survive.
+ */
+class VocalRemover {
+    private var aLow = 0.02
+    private var aHigh = 0.6
+    private var l1 = 0.0
+    private var l2 = 0.0
+    private var h1 = 0.0
+    private var h2 = 0.0
+
+    fun configure(sr: Int) {
+        aLow = 1.0 - exp(-2.0 * PI * 140.0 / sr)
+        aHigh = 1.0 - exp(-2.0 * PI * 8000.0 / sr)
+        reset()
+    }
+    fun reset() { l1 = 0.0; l2 = 0.0; h1 = 0.0; h2 = 0.0 }
+
+    private fun keep(mid: Double): Double {
+        l1 += aLow * (mid - l1); l2 += aLow * (l1 - l2)
+        h1 += aHigh * (mid - h1); h2 += aHigh * (h1 - h2)
+        return l2 + (mid - h2) * 0.5
+    }
+    private fun clip(v: Double) = v.toInt().coerceIn(-32768, 32767).toShort()
+
+    fun process(input: ByteBuffer, out: ByteBuffer, ch: Int) {
+        val src = input.order(ByteOrder.LITTLE_ENDIAN)
+        while (src.remaining() >= 2 * ch) {
+            when {
+                ch == 2 -> {
+                    val l = src.short.toDouble(); val r = src.short.toDouble()
+                    val side = (l - r) * 0.7
+                    val c = keep((l + r) / 2)
+                    out.putShort(clip(c + side)); out.putShort(clip(c - side))
+                }
+                ch >= 6 -> for (i in 0 until ch) { val v = src.short; out.putShort(if (i == 2) 0 else v) }
+                else -> {
+                    var sum = 0.0
+                    for (i in 0 until ch) sum += src.short
+                    val v = clip(keep(sum / ch))
+                    for (i in 0 until ch) out.putShort(v)
+                }
+            }
+        }
+    }
 }
 
 /** Streaming resampler to 16 kHz: two one-pole low-pass stages (anti-aliasing) + linear interpolation, state kept across buffers. */

@@ -100,6 +100,10 @@ object Prefs {
         get() = sp.getInt("dubMode", 0)
         set(v) { sp.edit().putInt("dubMode", v).apply() }
     /** 0 = Gemini Live, 1 = OpenAI Realtime. */
+    /** Music folders the user unticked; null until first chosen. */
+    var hiddenMusicFolders: Set<String>?
+        get() = sp.getStringSet("hiddenMusicFolders", null)?.toSet()
+        set(v) { sp.edit().putStringSet("hiddenMusicFolders", v).apply() }
     var dubProvider: Int
         get() = sp.getInt("dubProvider", 0)
         set(v) { sp.edit().putInt("dubProvider", v).apply() }

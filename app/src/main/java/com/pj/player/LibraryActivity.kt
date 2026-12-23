@@ -174,7 +174,7 @@ private fun LibraryApp(refresh: Int) {
     var folders by remember { mutableStateOf<List<VideoFolder>>(emptyList()) }
     var songs by remember { mutableStateOf<List<AudioItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    LaunchedEffect(videoOk, audioOk, refresh, local) {
+    LaunchedEffect(videoOk, audioOk, refresh, local, MusicRefresh.count) {
         loading = folders.isEmpty()
         withContext(Dispatchers.IO) {
             if (videoOk) folders = VideoRepository.load(ctx)
@@ -506,6 +506,13 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
     var editing by remember { mutableStateOf<AudioItem?>(null) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
+    var choosing by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf(Prefs.hiddenMusicFolders) }
+    val folderNames = songs.map { it.folder }.distinct().sorted()
+    // until the user chooses, recording / ringtone style folders start unticked
+    val junk = Regex("call|record|ringtone|notification|alarm", RegexOption.IGNORE_CASE)
+    val hidden = saved ?: folderNames.filter { junk.containsMatchIn(it.removePrefix("/storage/emulated/0")) }.toSet()
+    val shown = songs.filter { it.folder !in hidden }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (searching) {
@@ -513,19 +520,21 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                 SearchField(query, { query = it }, "Search songs", Modifier.weight(1f))
             } else {
                 Text("Music", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                HeaderIcon(Icons.Default.Refresh, "Refresh") { MusicRefresh.count++; android.widget.Toast.makeText(ctx, "Refreshing music…", android.widget.Toast.LENGTH_SHORT).show() }
+                HeaderIcon(Icons.Default.Folder, "Folders") { choosing = true }
                 HeaderIcon(Icons.Default.Search, "Search") { searching = true }
             }
         }
         when {
             !audioOk -> Message("Allow audio access to list your music") { Button(requestPerm) { Text("Grant permission") } }
             loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Pj.blue) }
-            songs.isEmpty() -> Message("No music found on this device") {}
+            shown.isEmpty() -> Message(if (songs.isEmpty()) "No music found on this device" else "All folders are unticked") {}
             else -> {
-                val list = songs.withIndex().filter { query.isBlank() || it.value.title.contains(query.trim(), true) || it.value.artist.contains(query.trim(), true) }
+                val list = shown.withIndex().filter { query.isBlank() || it.value.title.contains(query.trim(), true) || it.value.artist.contains(query.trim(), true) }
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(list, key = { it.value.id }) { (i, s0) ->
                         val s = MusicTags.apply(s0)
-                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { MusicHub.play(ctx, songs, i) }, onLongClick = { editing = s }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { MusicHub.play(ctx, shown, i) }, onLongClick = { editing = s }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             AudioThumb(s, Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)))
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
@@ -540,7 +549,36 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
         }
     }
     editing?.let { TagEditorDialog(it) { editing = null } }
+    if (choosing) {
+        fun save(v: Set<String>) { saved = v; Prefs.hiddenMusicFolders = v }
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("Music folders") },
+            text = {
+                Column {
+                    Row {
+                        TextButton({ save(emptySet()) }) { Text("Select all") }
+                        TextButton({ save(folderNames.toSet()) }) { Text("Deselect all") }
+                    }
+                    LazyColumn {
+                        items(folderNames) { f ->
+                            Row(Modifier.fillMaxWidth().clickable { save(if (f in hidden) hidden - f else hidden + f) }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(f !in hidden, { on -> save(if (on) hidden - f else hidden + f) })
+                                Column {
+                                    Text(f.substringAfterLast('/') + " (" + songs.count { it.folder == f } + ")", fontSize = 15.sp)
+                                    Text(f.removePrefix("/storage/emulated/0/"), fontSize = 11.sp, color = Pj.dim)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ choosing = false }) { Text("Done") } },
+        )
+    }
 }
+
+private object MusicRefresh { var count by mutableIntStateOf(0) }
 
 // ------------------------------------------------------------------ Hub (tools & settings)
 @Composable
@@ -692,10 +730,11 @@ private fun SettingsScreen(onBack: () -> Unit) {
             }
             Column(Modifier.padding(12.dp)) {
                 Text("Speech-to-Speech dub — source language", fontSize = 17.sp)
-                Text("Dubs into Hindi. Offline (on-device) or online streaming — pick the mode inside the player.", fontSize = 13.sp, color = Pj.dim)
+                Text("Dubs into Hindi. Offline (on-device) or online streaming — choose the mode below.", fontSize = 13.sp, color = Pj.dim)
                 Row(Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DUB_SOURCES.forEach { (c, l) -> FilterChip(src == c, { src = c; Prefs.dubSource = c }, { Text(l) }) }
                 }
+                DubSettings(src)
             }
         }
         Spacer(Modifier.height(24.dp))

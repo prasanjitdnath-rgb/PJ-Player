@@ -299,16 +299,6 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
                     .background(Color.White.copy(alpha = 0.07f)).padding(horizontal = 14.dp, vertical = 5.dp),
             )
         }
-        Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(50)).background(Color(0xFF1C1C1C)).padding(vertical = 16.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically,
-        ) {
-            BarIcon(Icons.Rounded.GridView) { dialog = 1 }
-            BarIcon(Icons.Rounded.Equalizer) { showEq = true }
-            BarIcon(Icons.Rounded.Search) { dialog = 2 }
-            BarIcon(Icons.Rounded.Menu) { dialog = 3 }
-        }
         Spacer(Modifier.height(8.dp))
     }
 
