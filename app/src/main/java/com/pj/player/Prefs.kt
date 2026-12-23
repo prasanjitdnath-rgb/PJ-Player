@@ -104,6 +104,13 @@ object Prefs {
     var hiddenMusicFolders: Set<String>?
         get() = sp.getStringSet("hiddenMusicFolders", null)?.toSet()
         set(v) { sp.edit().putStringSet("hiddenMusicFolders", v).apply() }
+    /** 0 newest, 1 oldest, 2 largest, 3 smallest, 4 type */
+    var videoSort: Int
+        get() = sp.getInt("videoSort", 0)
+        set(v) { sp.edit().putInt("videoSort", v).apply() }
+    var askedManageMedia: Boolean
+        get() = sp.getBoolean("askedManageMedia", false)
+        set(v) { sp.edit().putBoolean("askedManageMedia", v).apply() }
     var dubProvider: Int
         get() = sp.getInt("dubProvider", 0)
         set(v) { sp.edit().putInt("dubProvider", v).apply() }

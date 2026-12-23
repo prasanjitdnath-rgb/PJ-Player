@@ -10,6 +10,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -119,6 +120,19 @@ private fun LibraryApp(refresh: Int) {
         videoOk = has(videoPerm); audioOk = has(audioPerm)
     }
     LaunchedEffect(Unit) { if (!videoOk || !audioOk) permLauncher.launch(perms) }
+
+    // ---- ask once for "Media management", so Android stops confirming every delete ----
+    var askManage by remember { mutableStateOf(false) }
+    LaunchedEffect(videoOk) {
+        if (videoOk && Build.VERSION.SDK_INT >= 31 && !Prefs.askedManageMedia && !MediaStore.canManageMedia(ctx)) askManage = true
+    }
+    if (askManage) AlertDialog(
+        onDismissRequest = { askManage = false; Prefs.askedManageMedia = true },
+        title = { Text("Delete without a second popup") },
+        text = { Text("Turn on “Media management” for PJ Player. The app will still ask you to confirm once.") },
+        confirmButton = { TextButton({ askManage = false; Prefs.askedManageMedia = true; openManageMedia(ctx) }) { Text("Turn on") } },
+        dismissButton = { TextButton({ askManage = false; Prefs.askedManageMedia = true }) { Text("Not now") } },
+    )
 
     // ---- consent flow for rename / delete / trash ----
     var local by remember { mutableIntStateOf(0) }
@@ -399,7 +413,18 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var grid by remember { mutableStateOf(Prefs.gridMode) }
-    val shown = if (query.isBlank()) videos else videos.filter { it.name.contains(query.trim(), true) }
+    var sort by remember { mutableIntStateOf(Prefs.videoSort) }
+    var sortMenu by remember { mutableStateOf(false) }
+    val sorted = remember(videos, sort) {
+        when (sort) {
+            1 -> videos.sortedBy { it.dateAdded }
+            2 -> videos.sortedByDescending { it.size }
+            3 -> videos.sortedBy { it.size }
+            4 -> videos.sortedWith(compareBy<VideoItem> { it.name.substringAfterLast('.', "").lowercase() }.thenBy { it.name.lowercase() })
+            else -> videos.sortedByDescending { it.dateAdded }
+        }
+    }
+    val shown = if (query.isBlank()) sorted else sorted.filter { it.name.contains(query.trim(), true) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -408,6 +433,18 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
             if (!searching) {
                 onFavorites?.let { HeaderIcon(Icons.Default.Favorite, "Favorites", Pj.red, it) }
                 HeaderIcon(Icons.Default.Search, "Search") { searching = true }
+                Box {
+                    HeaderIcon(Icons.Default.SwapVert, "Sort") { sortMenu = true }
+                    DropdownMenu(sortMenu, { sortMenu = false }) {
+                        listOf("Date: newest first", "Date: oldest first", "Size: largest first", "Size: smallest first", "Type").forEachIndexed { i, label ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                trailingIcon = { if (sort == i) Icon(Icons.Default.Check, null) },
+                                onClick = { sort = i; Prefs.videoSort = i; sortMenu = false },
+                            )
+                        }
+                    }
+                }
                 HeaderIcon(if (grid) Icons.Default.ViewAgenda else Icons.Default.GridView, "Layout") { grid = !grid; Prefs.gridMode = grid }
             } else IconButton({ searching = false; query = "" }) { Icon(Icons.Default.Close, "Close") }
         }
@@ -415,7 +452,7 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
         else if (grid) {
             LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(10.dp, 0.dp, 10.dp, 24.dp)) {
                 gridItems(shown, key = { it.id }) { v ->
-                    Column(Modifier.padding(6.dp).clickable { playVideo(ctx, videos, v) }) {
+                    Column(Modifier.padding(6.dp).clickable { playVideo(ctx, sorted, v) }) {
                         VideoThumb(v, Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(10.dp)))
                         Text(v.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     }
@@ -424,7 +461,7 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
         } else {
             LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(shown, key = { it.id }) { v ->
-                    VideoRow(v, acts, onMenuPlayDub = { playVideo(ctx, videos, v, true) }) { playVideo(ctx, videos, v) }
+                    VideoRow(v, acts, onMenuPlayDub = { playVideo(ctx, sorted, v, true) }) { playVideo(ctx, sorted, v) }
                 }
             }
         }
@@ -712,6 +749,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         HubCard {
+            if (Build.VERSION.SDK_INT >= 31) TextButton({ openManageMedia(ctx) }) { Text("Delete without system popup (Media management)") }
             SwitchRow("Resume playback", "Continue videos where you left off", resume) { resume = it; Prefs.resume = it }
             SwitchRow("Pop-up play", "Floating window when you press Home", popup) { popup = it; Prefs.popupPlay = it }
             SwitchRow("Software decoder by default", "Use if hardware decoding fails (e.g. some MKV/HEVC files)", sw) { sw = it; Prefs.softwareDecoder = it }
@@ -747,4 +785,11 @@ private fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (B
         Column(Modifier.weight(1f)) { Text(title, fontSize = 17.sp); Text(sub, fontSize = 13.sp, color = Pj.dim) }
         Switch(checked, onChange)
     }
+}
+
+private fun openManageMedia(ctx: android.content.Context) {
+    if (Build.VERSION.SDK_INT < 31) return
+    runCatching {
+        ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:" + ctx.packageName)))
+    }.onFailure { Toast.makeText(ctx, "Open Settings → Special app access → Media management apps", Toast.LENGTH_LONG).show() }
 }
