@@ -346,31 +346,49 @@ fun NetworkScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     var url by remember { mutableStateOf("") }
     val recents = remember { mutableStateListOf<String>().apply { addAll(Prefs.recentUrls()) } }
+    val scope = rememberCoroutineScope()
+    var finding by remember { mutableStateOf(false) }
     fun go(u: String) {
+        if (finding) return
         val t = u.trim()
         if (!Regex("^(https?|rtsp)://.+").matches(t)) {
             Toast.makeText(ctx, "Enter a full address starting with http://, https:// or rtsp://", Toast.LENGTH_SHORT).show(); return
         }
         Prefs.addRecentUrl(t)
         recents.clear(); recents.addAll(Prefs.recentUrls())
-        val item = VideoItem(-1, Uri.parse(t), t.substringBefore('?').substringAfterLast('/').ifEmpty { t }, 0, 0, 0)
-        playVideo(ctx, listOf(item), item)
+        finding = true
+        scope.launch {
+            try {
+                val f = WebMedia.resolve(ctx, t)
+                val item = VideoItem(-1, Uri.parse(f.stream), f.title, 0, 0, 0)
+                playVideo(ctx, listOf(item), item)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(ctx, "No playable video found on this page", Toast.LENGTH_LONG).show()
+            } finally { finding = false }
+        }
     }
     Column(Modifier.fillMaxSize()) {
         ToolHeader("Local Network", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 "Play from any address on your network or the web: a media server on your Wi-Fi " +
-                    "(e.g. http://192.168.1.10:8096/video.mkv), HLS, DASH or RTSP. SMB/FTP browsing isn't included.",
+                    "(e.g. http://192.168.1.10:8096/video.mkv), HLS, DASH or RTSP. Web page links (including YouTube) work on many sites; DRM-protected services don't.",
                 fontSize = 13.sp, color = Pj.dim,
             )
             OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Stream address") }, modifier = Modifier.fillMaxWidth())
-            Button({ go(url) }, Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("Play") }
-            if (recents.isNotEmpty()) Text("Recent", fontWeight = FontWeight.Bold)
-            recents.forEach { r ->
+            Button({ go(url) }, Modifier.fillMaxWidth()) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text(if (finding) "Finding video…" else "Play") }
+            if (finding) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (recents.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                TextButton({ Prefs.removeRecentUrl(null); recents.clear() }) { Text("Clear all") }
+            }
+            recents.toList().forEach { r ->
                 Row(Modifier.fillMaxWidth().clickable { go(r) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.History, null, tint = Pj.dim)
-                    Text(r, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(r, Modifier.weight(1f).padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    IconButton({ Prefs.removeRecentUrl(r); recents.remove(r) }) { Icon(Icons.Default.Delete, "Delete", tint = Pj.dim) }
                 }
             }
         }

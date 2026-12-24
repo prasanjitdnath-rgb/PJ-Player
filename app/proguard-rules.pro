@@ -1,3 +1,5 @@
+-keep class com.yausername.** { *; }
+-keep class org.apache.commons.compress.** { *; }
 -keep class com.sun.jna.** { *; }
 -keep class org.vosk.** { *; }
 -dontwarn java.awt.**

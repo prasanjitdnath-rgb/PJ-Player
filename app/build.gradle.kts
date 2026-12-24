@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -32,6 +33,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     packaging {
+        jniLibs.useLegacyPackaging = true   // yt-dlp and ffmpeg must be unpacked on install
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}", "/META-INF/LICENSE*", "/META-INF/NOTICE*",
@@ -42,6 +44,10 @@ android {
 }
 
 dependencies {
+    // web page video extraction + download (GPL-3.0)
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+
     // Media3 (pinned: buildAudioSink / BaseAudioProcessor signatures below target 1.4.x)
     val media3 = "1.4.1"
     implementation("androidx.media3:media3-exoplayer:$media3")

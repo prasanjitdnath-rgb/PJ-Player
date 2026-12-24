@@ -89,6 +89,11 @@ object Prefs {
     fun checkPin(pin: String) = sp.getString("pin", "") == hashPin(pin)
 
     // ---- network stream history ----
+    /** null clears the whole list. */
+    fun removeRecentUrl(u: String?) {
+        val l = if (u == null) emptyList() else recentUrls().filter { it != u }
+        sp.edit().putString("urls", l.joinToString("\n")).apply()
+    }
     fun recentUrls(): List<String> = (sp.getString("urls", "") ?: "").split('\n').filter { it.isNotBlank() }
     fun addRecentUrl(u: String) {
         val l = (listOf(u) + recentUrls().filter { it != u }).take(8)

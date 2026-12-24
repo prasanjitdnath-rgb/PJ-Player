@@ -358,7 +358,12 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
             setEnableDecoderFallback(true)
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER) // uses an FFmpeg extension if one is added
         }
+        val http = androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(WebMedia.headersFor(ui.uri.toString()))
         return ExoPlayer.Builder(this, factory)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                androidx.media3.datasource.DefaultDataSource.Factory(this, http)))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -938,6 +943,9 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                         }
                     }
                 }
+                val web = ui.uri?.toString().orEmpty()
+                val dlCtx = androidx.compose.ui.platform.LocalContext.current
+                if (web.startsWith("http")) TopIcon(Icons.Default.Download, "Download") { DownloadService.start(dlCtx, web, ui.title); ui.touch() }
                 TopIcon(Icons.Default.Cast, "Cast") { actions.cast() }
                 TopIcon(Icons.Default.Lock, "Lock") { ui.locked = true; ui.unlockVisible = true; ui.controlsVisible = false; ui.touch() }
                 TopIcon(Icons.Default.Settings, "Player settings") { ui.showSettings = true; ui.touch() }
