@@ -41,6 +41,7 @@ class DownloadService : Service() {
         val url = intent?.getStringExtra("url") ?: return START_NOT_STICKY
         val title = intent.getStringExtra("title") ?: "Video"
         val referer = intent.getStringExtra("referer")
+        val headers = intent.getStringArrayExtra("headers") ?: emptyArray()
         val id = (System.currentTimeMillis() % 1_000_000).toInt() + 1
         nm.createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
         startForeground(id, note(id, title, "Starting…", 0))
@@ -49,17 +50,30 @@ class DownloadService : Service() {
             val dir = File(cacheDir, "dl/$id").apply { mkdirs() }
             val result = runCatching {
                 WebMedia.init(this@DownloadService)
-                val req = YoutubeDLRequest(url).addOption("--no-playlist")
-                    .addOption("-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b")
-                    .addOption("--merge-output-format", "mp4")
-                    .addOption("-o", dir.absolutePath + "/%(title).80s.%(ext)s")
-                if (referer != null) req.addOption("--referer", referer)
+                val name = title.replace(Regex("[\\\\/:*?\"<>|%\\n]"), " ").trim().take(80).ifEmpty { "video" }
                 var last = 0L
-                YoutubeDL.getInstance().execute(req, "dl$id") { p, _, _ ->
-                    if (System.currentTimeMillis() - last > 700) {
-                        last = System.currentTimeMillis()
-                        nm.notify(id, note(id, title, "${p.toInt().coerceAtLeast(0)}%", p.toInt()))
+                fun attempt(fast: Boolean) {
+                    val req = YoutubeDLRequest(url).addOption("--no-playlist")
+                        .addOption("-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b")
+                        .addOption("--merge-output-format", "mp4")
+                        .addOption("-o", dir.absolutePath + "/" + name + ".%(ext)s")
+                    if (referer != null) req.addOption("--referer", referer)
+                    headers.forEach { req.addOption("--add-header", it) }
+                    if (fast) {   // split into parts and fetch them in parallel
+                        req.addOption("--downloader", "http:libaria2c.so")
+                            .addOption("--external-downloader-args", "aria2c:\"--summary-interval=1 -x 16 -s 16 -k 1M\"")
+                            .addOption("-N", "8")
                     }
+                    YoutubeDL.getInstance().execute(req, "dl$id") { p, _, _ ->
+                        if (System.currentTimeMillis() - last > 700) {
+                            last = System.currentTimeMillis()
+                            nm.notify(id, note(id, title, "${p.toInt().coerceAtLeast(0)}%", p.toInt()))
+                        }
+                    }
+                }
+                try { attempt(true) } catch (e: Exception) {
+                    if (id in cancelled) throw e
+                    attempt(false)   // some servers refuse multiple connections
                 }
                 save(dir.listFiles()?.maxByOrNull { it.length() } ?: error("Nothing was downloaded"))
             }
@@ -97,7 +111,17 @@ class DownloadService : Service() {
                 Toast.makeText(ctx, "Allow storage, then tap Download again", Toast.LENGTH_LONG).show(); return
             }
             val page = WebMedia.pageFor(stream)
-            ctx.startForegroundService(Intent(ctx, DownloadService::class.java).putExtra("url", page).putExtra("title", title))
+            // download what is actually playing; YouTube stream links are throttled, so use its page there
+            val youtube = android.net.Uri.parse(stream).host.orEmpty().let { it.endsWith("googlevideo.com") || it.endsWith("youtube.com") || it == "youtu.be" }
+            val headers = WebMedia.headersFor(stream)
+            val i = Intent(ctx, DownloadService::class.java)
+                .putExtra("url", if (youtube) page else stream)
+                .putExtra("title", android.text.Html.fromHtml(title, 0).toString())
+            if (!youtube) {
+                i.putExtra("headers", headers.filterKeys { !it.equals("Referer", true) }.map { "${it.key}:${it.value}" }.toTypedArray())
+                i.putExtra("referer", headers["Referer"] ?: page.takeIf { it != stream })
+            }
+            ctx.startForegroundService(i)
             Toast.makeText(ctx, "Downloading in background", Toast.LENGTH_SHORT).show()
         }
     }

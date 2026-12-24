@@ -72,6 +72,7 @@ fun MxPlayerGestureOverlay(
     onSeekTo: (Long) -> Unit,
     onTap: () -> Unit,
     onDoubleTapSeek: (forward: Boolean) -> Unit,
+    onHold: (Boolean) -> String?,
     onPinchProgress: (Float) -> Unit,
     onScaleChange: (VideoScale) -> Unit,
 ) {
@@ -102,6 +103,12 @@ fun MxPlayerGestureOverlay(
             .pointerInput(locked) {
                 detectTapGestures(
                     onTap = { onTap() },
+                    onLongPress = { if (!locked) zoomHud = onHold(true) },
+                    onPress = {
+                        tryAwaitRelease()   // also returns when the gesture turns into a swipe
+                        zoomHud = null
+                        onHold(false)
+                    },
                     onDoubleTap = { p ->
                         if (locked) return@detectTapGestures
                         val forward = p.x > size.width / 2f

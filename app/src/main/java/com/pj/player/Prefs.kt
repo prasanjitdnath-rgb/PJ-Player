@@ -116,6 +116,12 @@ object Prefs {
     var askedManageMedia: Boolean
         get() = sp.getBoolean("askedManageMedia", false)
         set(v) { sp.edit().putBoolean("askedManageMedia", v).apply() }
+    var holdSpeed: Float
+        get() = sp.getFloat("holdSpeed", 2f)
+        set(v) { sp.edit().putFloat("holdSpeed", v).apply() }
+    var backgroundPlay: Boolean
+        get() = sp.getBoolean("backgroundPlay", false)
+        set(v) { sp.edit().putBoolean("backgroundPlay", v).apply() }
     var dubProvider: Int
         get() = sp.getInt("dubProvider", 0)
         set(v) { sp.edit().putInt("dubProvider", v).apply() }

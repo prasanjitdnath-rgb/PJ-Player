@@ -47,6 +47,7 @@ dependencies {
     // web page video extraction + download (GPL-3.0)
     implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
     implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
+    implementation("io.github.junkfood02.youtubedl-android:aria2c:0.18.1")
 
     // Media3 (pinned: buildAudioSink / BaseAudioProcessor signatures below target 1.4.x)
     val media3 = "1.4.1"

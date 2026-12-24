@@ -693,9 +693,16 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun onStop() {
         super.onStop()
         saveProgress()
-        if (!ui.inPip) player?.pause()
+        if (Prefs.backgroundPlay && !isFinishing && player?.playWhenReady == true) {
+            runCatching { startForegroundService(Intent(this, BackgroundPlayService::class.java).putExtra("title", ui.title)) }
+        } else if (!ui.inPip) player?.pause()
+    }
+    override fun onStart() {
+        super.onStart()
+        stopService(Intent(this, BackgroundPlayService::class.java))
     }
     override fun onDestroy() {
+        stopService(Intent(this, BackgroundPlayService::class.java))
         tickJob?.cancel()
         liveRec?.let { r -> kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { r.stop(ui.title) } }  // keep what was recorded
         eq.release()
@@ -767,6 +774,11 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
                 ui.touch()
             },
             onDoubleTapSeek = { fwd -> if (!ui.isLive) actions.seekBy(if (fwd) 10_000 else -10_000) },
+            onHold = { on ->
+                val boost = on && !ui.isLive && player.isPlaying
+                player.setPlaybackSpeed(if (boost) Prefs.holdSpeed else ui.speed)
+                if (boost) "${Prefs.holdSpeed.toInt()}x ▶▶" else null
+            },
             onPinchProgress = { pinch = it },
             onScaleChange = { ui.scale = it },
         )
@@ -938,7 +950,7 @@ private fun ControlsLayer(player: ExoPlayer, ui: PlayerUiState, actions: PlayerA
                         Alignment.Center,
                     ) { Text(speedLabel(ui.speed), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                     DropdownMenu(speedMenu, { speedMenu = false }) {
-                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { sp ->
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f).forEach { sp ->
                             DropdownMenuItem(text = { Text(speedLabel(sp)) }, onClick = { actions.setSpeed(sp); speedMenu = false })
                         }
                     }

@@ -751,6 +751,13 @@ private fun SettingsScreen(onBack: () -> Unit) {
         HubCard {
             if (Build.VERSION.SDK_INT >= 31) TextButton({ openManageMedia(ctx) }) { Text("Delete without system popup (Media management)") }
             SwitchRow("Resume playback", "Continue videos where you left off", resume) { resume = it; Prefs.resume = it }
+            var bg by remember { mutableStateOf(Prefs.backgroundPlay) }
+            var hold by remember { mutableFloatStateOf(Prefs.holdSpeed) }
+            SwitchRow("Background play", "Keep playing sound when the screen is off or you leave the app", bg) { bg = it; Prefs.backgroundPlay = it }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Hold to speed up", Modifier.weight(1f))
+                listOf(2f, 3f).forEach { s -> FilterChip(hold == s, { hold = s; Prefs.holdSpeed = s }, { Text("${s.toInt()}x") }) }
+            }
             SwitchRow("Pop-up play", "Floating window when you press Home", popup) { popup = it; Prefs.popupPlay = it }
             SwitchRow("Software decoder by default", "Use if hardware decoding fails (e.g. some MKV/HEVC files)", sw) { sw = it; Prefs.softwareDecoder = it }
             SwitchRow("AMOLED black theme", "Pure black background", amoled) { amoled = it; Prefs.updateAmoled(it) }

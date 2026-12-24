@@ -26,6 +26,7 @@ object WebMedia {
         val app = ctx.applicationContext
         YoutubeDL.getInstance().init(app)
         FFmpeg.getInstance().init(app)
+        com.yausername.aria2c.Aria2c.getInstance().init(app)
         ready = true
         // sites change often: refresh the extractor at most once a day
         val sp = app.getSharedPreferences("web", 0)
@@ -58,6 +59,6 @@ object WebMedia {
             .execute().use { it.body?.string().orEmpty() }.replace("\\/", "/")
         val link = Regex("https?://[^\"'<>\\s]+?\\.(m3u8|mp4|mpd|webm)(\\?[^\"'<>\\s]*)?").find(html)?.value?.replace("&amp;", "&")
         val title = Regex("<title>([^<]+)</title>").find(html)?.groupValues?.get(1)?.trim()
-        link?.let { Found(it, title ?: "Web video", mapOf("Referer" to url)) }
+        link?.let { Found(it, title?.let { t -> android.text.Html.fromHtml(t, 0).toString() } ?: "Web video", mapOf("Referer" to url)) }
     }.getOrNull()
 }
