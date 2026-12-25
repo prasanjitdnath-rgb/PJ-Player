@@ -1,5 +1,7 @@
 package com.pj.player
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -84,6 +86,7 @@ fun MxPlayerGestureOverlay(
     var volumeHud by remember { mutableStateOf<Float?>(null) }
     var seekHud by remember { mutableStateOf<String?>(null) }
     var zoomHud by remember { mutableStateOf<String?>(null) }
+    var holdHud by remember { mutableStateOf<String?>(null) }
     val ripples = remember { mutableStateListOf<Ripple>() }
     var rippleId by remember { mutableIntStateOf(0) }
 
@@ -103,10 +106,10 @@ fun MxPlayerGestureOverlay(
             .pointerInput(locked) {
                 detectTapGestures(
                     onTap = { onTap() },
-                    onLongPress = { if (!locked) zoomHud = onHold(true) },
+                    onLongPress = { if (!locked) holdHud = onHold(true) },
                     onPress = {
                         tryAwaitRelease()   // also returns when the gesture turns into a swipe
-                        zoomHud = null
+                        holdHud = null
                         onHold(false)
                     },
                     onDoubleTap = { p ->
@@ -202,6 +205,16 @@ fun MxPlayerGestureOverlay(
                 }
             }
     ) {
+        holdHud?.let {
+            androidx.compose.material3.Text(
+                it,
+                Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(16.dp)
+                    .background(Color(0x99000000), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                color = Color.White,
+                fontSize = 14.sp,
+            )
+        }
         // Brightness bar (left)
         AnimatedVisibility(brightnessHud != null, Modifier.align(Alignment.CenterEnd).padding(end = 32.dp)) {
             VerticalLevel(Icons.Default.BrightnessMedium, brightnessHud ?: 0f)

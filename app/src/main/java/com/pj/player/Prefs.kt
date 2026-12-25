@@ -78,6 +78,17 @@ object Prefs {
         get() = sp.getString("statusTree", "") ?: ""
         set(v) { sp.edit().putString("statusTree", v).apply() }
 
+    private var playedVersion by androidx.compose.runtime.mutableIntStateOf(0)   // redraws NEW tags and counts
+    fun isPlayed(key: String): Boolean {
+        playedVersion
+        return sp.getStringSet("played", null)?.contains(key) == true
+    }
+    fun markPlayed(key: String) {
+        val set = sp.getStringSet("played", null).orEmpty()
+        if (key in set) return
+        sp.edit().putStringSet("played", set + key).apply()
+        playedVersion++
+    }
     fun position(key: String): Long = sp.getLong("pos_${key.hashCode()}", 0L)
     fun setPosition(key: String, ms: Long) { sp.edit().putLong("pos_${key.hashCode()}", ms).apply() }
 

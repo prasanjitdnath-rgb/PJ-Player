@@ -396,71 +396,6 @@ fun NetworkScreen(onBack: () -> Unit) {
 }
 
 // ------------------------------------------------------------------ File Transfer (Wi-Fi web server)
-class TransferServer(private val ctx: Context, port: Int, private val code: String) : NanoHTTPD(port) {
-    private fun text(status: NanoHTTPD.Response.IStatus, s: String): NanoHTTPD.Response =
-        NanoHTTPD.newFixedLengthResponse(status, "text/plain", s)
-
-    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#39;")
-
-    override fun serve(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
-        val k = session.parameters["k"]?.firstOrNull()
-        if (k != code) return text(NanoHTTPD.Response.Status.FORBIDDEN, "Open the exact address shown in PJ Player (it contains the access code).")
-        val path = session.uri
-        return try {
-            when {
-                path.startsWith("/dl/") -> download(path.removePrefix("/dl/").toLongOrNull())
-                path == "/upload" && session.method == NanoHTTPD.Method.POST -> upload(session)
-                else -> page()
-            }
-        } catch (t: Throwable) {
-            text(NanoHTTPD.Response.Status.INTERNAL_ERROR, "Error: ${t.message}")
-        }
-    }
-
-    private fun page(msg: String = ""): NanoHTTPD.Response {
-        val vids = VideoRepository.load(ctx).flatMap { it.videos }.take(1000)
-        val sb = StringBuilder(
-            "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'><title>PJ Player</title>" +
-                "<body style='font-family:sans-serif;background:#111;color:#eee;max-width:720px;margin:auto;padding:16px'>" +
-                "<h2>PJ Player — File Transfer</h2>"
-        )
-        if (msg.isNotEmpty()) sb.append("<p style='color:#6AA6FF'>${esc(msg)}</p>")
-        sb.append(
-            "<form method=post action='/upload?k=$code' enctype='multipart/form-data'><p>Send a video to the phone:</p>" +
-                "<input type=file name=file accept='video/*,audio/*'> <button>Upload</button></form><h3>Videos on the phone</h3>"
-        )
-        vids.forEach {
-            sb.append("<p><a style='color:#6AA6FF' href='/dl/${it.id}?k=$code'>${esc(it.name)}</a> <small>${fmtSize(it.size)}</small></p>")
-        }
-        return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html", sb.toString())
-    }
-
-    private fun download(id: Long?): NanoHTTPD.Response {
-        if (id == null) return text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
-        val v = VideoRepository.load(ctx).flatMap { it.videos }.firstOrNull { it.id == id }
-            ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
-        val stream = ctx.contentResolver.openInputStream(v.uri) ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
-        val r = NanoHTTPD.newFixedLengthResponse(
-            NanoHTTPD.Response.Status.OK, v.mime.ifEmpty { "application/octet-stream" }, stream, v.size,
-        )
-        r.addHeader("Content-Disposition", "attachment; filename=\"${v.name.replace("\"", "")}\"")
-        return r
-    }
-
-    private fun upload(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
-        val tmp = HashMap<String, String>()
-        session.parseBody(tmp)
-        val src = tmp["file"] ?: return page("No file received")
-        val name = (session.parameters["file"]?.firstOrNull() ?: "upload.mp4")
-            .substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        val f = File(src)
-        val isVideo = !mimeFor(name).startsWith("image")
-        val ok = saveToMediaStore(ctx, name, mimeFor(name), "PJ Transfer", isVideo) { out -> f.inputStream().use { it.copyTo(out) } }
-        f.delete()
-        return page(if (ok) "Uploaded: $name  (saved in Movies/PJ Transfer)" else "Couldn't save $name")
-    }
-}
-
 private fun localIp(): String? = runCatching {
     NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
         .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }?.hostAddress
@@ -478,10 +413,11 @@ fun TransferScreen(onBack: () -> Unit) {
         ToolHeader("File Transfer", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
-                "Send videos between this phone and a computer or another phone on the same Wi-Fi. " +
+                "Send videos, photos and documents between this phone and a computer or another phone on the same Wi-Fi. " +
                     "Start the server, then open the address in any browser. The transfer is not encrypted — use trusted networks only.",
                 fontSize = 13.sp, color = Pj.dim,
             )
+            TransferAccess()
             if (address == null) {
                 Button({
                     val ip = localIp()
@@ -506,7 +442,7 @@ fun TransferScreen(onBack: () -> Unit) {
                         TextButton({ holder[0]?.stop(); holder[0] = null; address = null }) { Text("Stop") }
                     }
                 }
-                Text("Uploads are saved to Movies/PJ Transfer. The server stops when you leave this screen.", fontSize = 12.sp, color = Pj.dim)
+                Text("Uploads are saved in a “PJ Transfer” folder (Movies, Pictures or Download). The server stops when you leave this screen.", fontSize = 12.sp, color = Pj.dim)
             }
         }
     }

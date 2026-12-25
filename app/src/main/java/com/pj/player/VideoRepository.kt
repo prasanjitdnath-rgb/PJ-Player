@@ -14,11 +14,14 @@ data class VideoItem(
     val mime: String = "", val width: Int = 0, val height: Int = 0, val path: String = "",
 )
 
+/** Added in the last 7 days and never played. */
+val VideoItem.isNew: Boolean
+    get() = dateAdded >= System.currentTimeMillis() / 1000 - 7 * 86_400 && !Prefs.isPlayed(uri.toString())
+
 data class VideoFolder(val id: Long, val name: String, val videos: List<VideoItem>) {
     /** Videos added in the last 24 h (shown as the red badge). */
     val newCount: Int get() {
-        val cutoff = System.currentTimeMillis() / 1000 - 86_400
-        return videos.count { it.dateAdded >= cutoff }
+        return videos.count { it.isNew }
     }
 }
 

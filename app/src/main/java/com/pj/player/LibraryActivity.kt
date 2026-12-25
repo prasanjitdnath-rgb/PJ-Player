@@ -453,7 +453,10 @@ private fun VideoListScreen(title: String, videos: List<VideoItem>, acts: LibAct
             LazyVerticalGrid(GridCells.Fixed(2), contentPadding = PaddingValues(10.dp, 0.dp, 10.dp, 24.dp)) {
                 gridItems(shown, key = { it.id }) { v ->
                     Column(Modifier.padding(6.dp).clickable { playVideo(ctx, sorted, v) }) {
-                        VideoThumb(v, Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(10.dp)))
+                        Box {
+                            VideoThumb(v, Modifier.fillMaxWidth().aspectRatio(16 / 9f).clip(RoundedCornerShape(10.dp)))
+                            if (v.isNew) NewTag(Modifier.align(Alignment.TopStart))
+                        }
                         Text(v.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     }
                 }
@@ -483,15 +486,18 @@ private fun VideoRow(v: VideoItem, acts: LibActions, onMenuPlayDub: () -> Unit, 
                 .padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            VideoThumb(v, Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(8.dp)))
+            Box {
+                VideoThumb(v, Modifier.width(128.dp).height(72.dp).clip(RoundedCornerShape(8.dp)))
+                if (v.isNew) NewTag(Modifier.align(Alignment.TopStart))
+            }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(v.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val fresh = System.currentTimeMillis() / 1000 - v.dateAdded < 86_400
+                val fresh = v.isNew
                 Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TypeBadge(ext)
                     Text(
-                        "  ${fmtSize(v.size)}" + if (fresh) "  •  NEW" else "", fontSize = 11.sp,
-                        color = if (fresh) Pj.blue else Pj.dim,
+                        "  ${fmtSize(v.size)}", fontSize = 11.sp,
+                        color = Pj.dim,
                     )
                 }
             }
@@ -799,4 +805,10 @@ private fun openManageMedia(ctx: android.content.Context) {
     runCatching {
         ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:" + ctx.packageName)))
     }.onFailure { Toast.makeText(ctx, "Open Settings → Special app access → Media management apps", Toast.LENGTH_LONG).show() }
+}
+
+@Composable
+private fun NewTag(modifier: Modifier) {
+    Text("NEW", modifier.padding(5.dp).background(Pj.red, RoundedCornerShape(4.dp)).padding(horizontal = 5.dp),
+        color = Color.White, fontSize = 10.sp, lineHeight = 14.sp, fontWeight = FontWeight.Bold)
 }

@@ -120,12 +120,24 @@ class MediaOps(
 
     private fun applyRename(v: VideoItem, values: ContentValues) {
         try {
+            val name = values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
+            val old = java.io.File(v.path)
+            val target = java.io.File(old.parentFile, name)
+            if (name != v.name && target.exists() && !name.equals(v.name, true)) { onChanged("A file with this name already exists"); return }
+            if (Build.VERSION.SDK_INT < 29) {   // old Android only renames the database row, so rename the file itself
+                if (!old.renameTo(target)) { onChanged("Rename failed: allow storage access"); return }
+                runCatching { ctx.contentResolver.delete(v.uri, null, null) }
+                MediaScannerConnection.scanFile(ctx, arrayOf(target.path), null) { _, _ -> }
+                onChanged("Renamed"); return
+            }
             val n = ctx.contentResolver.update(v.uri, values, null, null)
             onChanged(if (n > 0) "Renamed" else "Rename failed")
         } catch (e: SecurityException) {
             if (Build.VERSION.SDK_INT >= 29 && e is RecoverableSecurityException) {
                 request(e.userAction.actionIntent.intentSender) { applyRename(v, values) }
             } else onChanged("Couldn't rename: ${e.message}")
+        } catch (e: Exception) {   // duplicate or too-long names used to crash here
+            onChanged("Couldn't rename: ${e.message}")
         }
     }
 }

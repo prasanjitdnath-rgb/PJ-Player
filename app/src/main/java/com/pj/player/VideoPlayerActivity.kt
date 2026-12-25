@@ -332,6 +332,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
                         ui.recordSecs = (System.currentTimeMillis() - ui.recordStartWall) / 1000
                         liveRec?.error?.let { e -> toast(e); stopLive() }
                     }
+                    if (p.isPlaying) ui.uri?.let { Prefs.markPlayed(it.toString()) }
                     if (ui.dubOn && vm.dubbing.batchActive) {
                         val pos = p.currentPosition
                         vm.dubbing.tickBatch(pos, p.isPlaying, p.playbackParameters.speed)
