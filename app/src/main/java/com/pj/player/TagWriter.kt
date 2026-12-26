@@ -43,7 +43,7 @@ object TagWriter {
 
     /** Returns null on success, or a short error message. Run on a background thread. */
     fun write(ctx: Context, uri: Uri, tag: MusicTags.Tag, art: ByteArray?): String? {
-        val ext = (displayName(ctx, uri) ?: "audio.mp3").substringAfterLast('.', "mp3").lowercase().ifEmpty { "mp3" }
+        val ext = (displayName(ctx, uri) ?: uri.lastPathSegment ?: "audio.mp3").substringAfterLast('.', "mp3").lowercase().ifEmpty { "mp3" }
         val tmp = File(ctx.cacheDir, "tagedit_${System.currentTimeMillis()}.$ext")
         return try {
             Logger.getLogger("org.jaudiotagger").level = Level.OFF

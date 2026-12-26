@@ -12,7 +12,8 @@ import okhttp3.Request
 
 /** Turns a web page address into a playable stream (yt-dlp, with a simple HTML scan as fallback). */
 object WebMedia {
-    class Found(val stream: String, val title: String, val headers: Map<String, String>)
+    class Found(val stream: String, val title: String, val headers: Map<String, String>,
+                val artist: String = "", val art: String = "")
     private class Source(val page: String, val headers: Map<String, String>)
 
     private val sources = HashMap<String, Source>()
@@ -47,6 +48,22 @@ object WebMedia {
             val req = YoutubeDLRequest(url).addOption("--no-playlist").addOption("-f", "best[height<=1080]/best")
             val info = YoutubeDL.getInstance().getInfo(req)
             Found(info.url ?: info.manifestUrl ?: error("No video found"), info.title ?: name, info.httpHeaders ?: emptyMap())
+        } catch (e: Exception) {
+            scanPage(url) ?: throw e
+        }
+        sources[found.stream] = Source(url, found.headers)
+        found
+    }
+
+    suspend fun resolveAudio(ctx: Context, url: String): Found = withContext(Dispatchers.IO) {
+        val name = (Uri.parse(url).lastPathSegment ?: url).substringBeforeLast('.')
+        if (isDirect(url)) return@withContext Found(url, name, emptyMap())
+        val found = try {
+            init(ctx)
+            val info = YoutubeDL.getInstance().getInfo(
+                YoutubeDLRequest(url).addOption("--no-playlist").addOption("-f", "bestaudio[ext=m4a]/bestaudio/best"))
+            Found(info.url ?: info.manifestUrl ?: error("No audio found"), info.title ?: name, info.httpHeaders ?: emptyMap(),
+                info.uploader ?: "", info.thumbnail ?: "")
         } catch (e: Exception) {
             scanPage(url) ?: throw e
         }

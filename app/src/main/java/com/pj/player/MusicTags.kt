@@ -73,6 +73,20 @@ object MusicTags {
 
     fun get(id: Long): Tag? = map[id]
 
+    /** After editing details: give the file the same name as the song title. Needs write access to [uri]. */
+    fun renameToTitle(ctx: Context, uri: Uri, title: String) {
+        val clean = title.replace(Regex("[\\\\/:*?\"<>|\\n]"), " ").trim().take(100)
+        if (clean.isEmpty()) return
+        runCatching {
+            val old = ctx.contentResolver.query(uri, arrayOf(android.provider.MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: return
+            val name = clean + "." + old.substringAfterLast('.', "mp3")
+            if (name != old) ctx.contentResolver.update(uri, android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+            }, null, null)
+        }
+    }
+
     fun artFile(id: Long): File? {
         val d = dir ?: return null
         return File(File(d, "art"), "$id.jpg").takeIf { it.exists() }
@@ -282,7 +296,9 @@ fun TagEditorDialog(item: AudioItem, onDismiss: () -> Unit) {
                         val request = withContext(Dispatchers.IO) { TagWriter.accessRequest(ctx, item.uri) }
                         val doWrite: () -> Unit = {
                             scope.launch {
-                                val err = withContext(Dispatchers.IO) { TagWriter.write(ctx, item.uri, tag, artBytes) }
+                                val err = withContext(Dispatchers.IO) {
+                                    TagWriter.write(ctx, item.uri, tag, artBytes).also { MusicTags.renameToTitle(ctx, item.uri, tag.title) }
+                                }
                                 Toast.makeText(
                                     ctx,
                                     if (err == null) "Saved into the audio file" else "Couldn't edit the file ($err) — saved inside PJ Player",

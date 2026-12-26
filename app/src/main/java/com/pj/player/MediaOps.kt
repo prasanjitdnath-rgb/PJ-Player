@@ -107,18 +107,18 @@ class MediaOps(
         }
     }
 
-    fun rename(v: VideoItem, newBase: String) {
+    fun rename(v: VideoItem, newBase: String, after: (() -> Unit)? = null) {
         val clean = newBase.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
         if (clean.isEmpty()) { onChanged("Name can't be empty"); return }
         val ext = v.name.substringAfterLast('.', "")
         val name = if (ext.isEmpty() || clean.endsWith(".$ext", true)) clean else "$clean.$ext"
         val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }
         if (Build.VERSION.SDK_INT >= 30) {
-            request(MediaStore.createWriteRequest(ctx.contentResolver, listOf(v.uri)).intentSender) { applyRename(v, values) }
-        } else applyRename(v, values)
+            request(MediaStore.createWriteRequest(ctx.contentResolver, listOf(v.uri)).intentSender) { applyRename(v, values, after) }
+        } else applyRename(v, values, after)
     }
 
-    private fun applyRename(v: VideoItem, values: ContentValues) {
+    private fun applyRename(v: VideoItem, values: ContentValues, after: (() -> Unit)?) {
         try {
             val name = values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME)
             val old = java.io.File(v.path)
@@ -128,13 +128,14 @@ class MediaOps(
                 if (!old.renameTo(target)) { onChanged("Rename failed: allow storage access"); return }
                 runCatching { ctx.contentResolver.delete(v.uri, null, null) }
                 MediaScannerConnection.scanFile(ctx, arrayOf(target.path), null) { _, _ -> }
-                onChanged("Renamed"); return
+                after?.invoke(); onChanged("Renamed"); return
             }
             val n = ctx.contentResolver.update(v.uri, values, null, null)
+            if (n > 0) after?.invoke()
             onChanged(if (n > 0) "Renamed" else "Rename failed")
         } catch (e: SecurityException) {
             if (Build.VERSION.SDK_INT >= 29 && e is RecoverableSecurityException) {
-                request(e.userAction.actionIntent.intentSender) { applyRename(v, values) }
+                request(e.userAction.actionIntent.intentSender) { applyRename(v, values, after) }
             } else onChanged("Couldn't rename: ${e.message}")
         } catch (e: Exception) {   // duplicate or too-long names used to crash here
             onChanged("Couldn't rename: ${e.message}")

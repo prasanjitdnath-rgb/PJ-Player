@@ -41,6 +41,9 @@ class DownloadService : Service() {
         val url = intent?.getStringExtra("url") ?: return START_NOT_STICKY
         val title = intent.getStringExtra("title") ?: "Video"
         val referer = intent.getStringExtra("referer")
+        val audio = intent.getBooleanExtra("audio", false)
+        val artist = intent.getStringExtra("artist").orEmpty()
+        val trackId = intent.getLongExtra("trackId", 0)
         val headers = intent.getStringArrayExtra("headers") ?: emptyArray()
         val id = (System.currentTimeMillis() % 1_000_000).toInt() + 1
         nm.createNotificationChannel(NotificationChannel("dl", "Downloads", NotificationManager.IMPORTANCE_LOW))
@@ -54,9 +57,10 @@ class DownloadService : Service() {
                 var last = 0L
                 fun attempt(fast: Boolean) {
                     val req = YoutubeDLRequest(url).addOption("--no-playlist")
-                        .addOption("-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b")
+                    if (audio) req.addOption("-f", "bestaudio[ext=m4a]/bestaudio/best").addOption("-x").addOption("--audio-format", "m4a")
+                    else req.addOption("-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080]/b")
                         .addOption("--merge-output-format", "mp4")
-                        .addOption("-o", dir.absolutePath + "/" + name + ".%(ext)s")
+                    req.addOption("-o", dir.absolutePath + "/" + name + ".%(ext)s")
                     if (referer != null) req.addOption("--referer", referer)
                     headers.forEach { req.addOption("--add-header", it) }
                     if (fast) {   // split into parts and fetch them in parallel
@@ -75,28 +79,34 @@ class DownloadService : Service() {
                     if (id in cancelled) throw e
                     attempt(false)   // some servers refuse multiple connections
                 }
-                save(dir.listFiles()?.maxByOrNull { it.length() } ?: error("Nothing was downloaded"))
+                val file = dir.listFiles()?.maxByOrNull { it.length() } ?: error("Nothing was downloaded")
+                if (audio) {   // write title, artist and cover art into the m4a before saving it
+                    MusicTags.init(this@DownloadService)
+                    val art = MusicTags.artFile(trackId)?.readBytes()
+                    TagWriter.write(this@DownloadService, android.net.Uri.fromFile(file), MusicTags.Tag(title, artist, "", "", ""), art)
+                }
+                save(file, audio)
             }
             dir.deleteRecursively()
             active--
             stopForeground(STOP_FOREGROUND_REMOVE)
             if (id !in cancelled) nm.notify(id + 2_000_000, note(id, title,
-                if (result.isSuccess) "Saved in Download/PJ Player" else "Download failed: ${result.exceptionOrNull()?.message?.takeLast(120)}"))
+                if (result.isSuccess) "Saved in ${if (audio) "Music" else "Download"}/PJ Player" else "Download failed: ${result.exceptionOrNull()?.message?.takeLast(120)}"))
             if (active == 0) stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun save(f: File) {
+    private fun save(f: File, audio: Boolean) {
         if (Build.VERSION.SDK_INT >= 29) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, f.name)
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/PJ Player")
+                put(MediaStore.Downloads.RELATIVE_PATH, if (audio) "Music/PJ Player" else "Download/PJ Player")
             }
-            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Can't write to Downloads")
+            val uri = contentResolver.insert(if (audio) MediaStore.Audio.Media.EXTERNAL_CONTENT_URI else MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Can't save the file")
             contentResolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
         } else {
-            val out = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "PJ Player/${f.name}")
+            val out = File(Environment.getExternalStoragePublicDirectory(if (audio) Environment.DIRECTORY_MUSIC else Environment.DIRECTORY_DOWNLOADS), "PJ Player/${f.name}")
             f.copyTo(out, overwrite = true)
             MediaScannerConnection.scanFile(this, arrayOf(out.path), null, null)
         }
@@ -105,7 +115,7 @@ class DownloadService : Service() {
     override fun onDestroy() { scope.cancel() }
 
     companion object {
-        fun start(ctx: Context, stream: String, title: String) {
+        fun start(ctx: Context, stream: String, title: String, audio: Boolean = false, artist: String = "", trackId: Long = 0) {
             if (Build.VERSION.SDK_INT < 29 && ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 (ctx as? Activity)?.requestPermissions(arrayOf(android.Manifest.permission.WRITE_EXTERNAL_STORAGE), 7)
                 Toast.makeText(ctx, "Allow storage, then tap Download again", Toast.LENGTH_LONG).show(); return
@@ -121,7 +131,7 @@ class DownloadService : Service() {
                 i.putExtra("headers", headers.filterKeys { !it.equals("Referer", true) }.map { "${it.key}:${it.value}" }.toTypedArray())
                 i.putExtra("referer", headers["Referer"] ?: page.takeIf { it != stream })
             }
-            ctx.startForegroundService(i)
+            ctx.startForegroundService(i.putExtra("audio", audio).putExtra("artist", artist).putExtra("trackId", trackId))
             Toast.makeText(ctx, "Downloading in background", Toast.LENGTH_SHORT).show()
         }
     }

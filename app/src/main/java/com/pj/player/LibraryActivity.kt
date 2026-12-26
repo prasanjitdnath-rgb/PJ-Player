@@ -136,6 +136,19 @@ private fun LibraryApp(refresh: Int) {
 
     // ---- consent flow for rename / delete / trash ----
     var local by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {   // reload by itself when files are added, renamed or deleted
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val reload = Runnable { local++ }
+        val observer = object : android.database.ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                handler.removeCallbacks(reload)
+                handler.postDelayed(reload, 800)   // wait for a burst of changes to finish
+            }
+        }
+        ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+        ctx.contentResolver.registerContentObserver(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
+        onDispose { handler.removeCallbacks(reload); ctx.contentResolver.unregisterContentObserver(observer) }
+    }
     val holder = remember { arrayOfNulls<MediaOps>(1) }
     val sender = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         holder[0]?.onResult(r.resultCode == Activity.RESULT_OK)
@@ -545,6 +558,8 @@ private fun MenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
 @Composable
 private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean, requestPerm: () -> Unit, ops: MediaOps) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var linking by remember { mutableStateOf(false) }
     @Suppress("UNUSED_VARIABLE") val tagV = MusicTags.version
     var editing by remember { mutableStateOf<AudioItem?>(null) }
     var menuFor by remember { mutableStateOf<Long?>(null) }
@@ -568,6 +583,7 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                 Text("Music", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 HeaderIcon(Icons.Default.Refresh, "Refresh") { MusicRefresh.count++; android.widget.Toast.makeText(ctx, "Refreshing music…", android.widget.Toast.LENGTH_SHORT).show() }
                 HeaderIcon(Icons.Default.Folder, "Folders") { choosing = true }
+                HeaderIcon(Icons.Default.Link, "Play link") { linking = true }
                 HeaderIcon(Icons.Default.Search, "Search") { searching = true }
             }
         }
@@ -609,6 +625,7 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
         }
     }
     editing?.let { TagEditorDialog(it) { editing = null } }
+    if (linking) MusicLinkDialog { linking = false }
     fun asFile(a: AudioItem) = VideoItem(a.id, a.uri, a.path.substringAfterLast('/'), a.durationMs, 0, 0, path = a.path)
     renaming?.let { song ->
         var name by remember(song.id) { mutableStateOf(song.path.substringAfterLast('/').substringBeforeLast('.')) }
@@ -616,7 +633,14 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
             onDismissRequest = { renaming = null },
             title = { Text("Rename file") },
             text = { OutlinedTextField(name, { name = it }, singleLine = true) },
-            confirmButton = { TextButton({ renaming = null; ops.rename(asFile(song), name) }) { Text("Rename") } },
+            confirmButton = { TextButton({ renaming = null; val t = name.trim()
+                val old = MusicTags.get(song.id)
+                val tag = MusicTags.Tag(t, song.artist, song.album, old?.genre ?: song.genre, old?.year ?: "")
+                ops.rename(asFile(song), t) {
+                    MusicTags.save(song.id, tag, null)
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) { TagWriter.write(ctx, song.uri, tag, null) }
+                }
+            }) { Text("Rename") } },
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
         )
     }

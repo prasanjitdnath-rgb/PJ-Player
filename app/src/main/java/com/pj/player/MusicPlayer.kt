@@ -88,6 +88,11 @@ object MusicHub {
 
     fun player(ctx: Context): ExoPlayer = p ?: synchronized(this) {
         p ?: ExoPlayer.Builder(ctx.applicationContext)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                androidx.media3.datasource.ResolvingDataSource.Factory(
+                    androidx.media3.datasource.DefaultDataSource.Factory(ctx.applicationContext,
+                        androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)),
+                ) { spec -> spec.withAdditionalHeaders(WebMedia.headersFor(spec.uri.toString())) }))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true)
             .build().also { pl ->
@@ -258,7 +263,13 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(28.dp)).background(Color(0x33000000))) {
             val b = art
             if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else Icon(Icons.Default.MusicNote, null, Modifier.align(Alignment.Center).size(96.dp), tint = Color.White.copy(alpha = 0.35f))
+            else AnimatedArt(playing)
+        }
+        if (item != null && item.id < 0) {
+            Button({ DownloadService.start(ctx, item.uri.toString(), item.title, audio = true, artist = item.artist, trackId = item.id) },
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp)) {
+                Icon(Icons.Default.Download, null); Spacer(Modifier.width(8.dp)); Text("Download M4A")
+            }
         }
         Spacer(Modifier.height(16.dp))
         Pill(item?.title ?: "Nothing playing", 22, FontWeight.Bold)
