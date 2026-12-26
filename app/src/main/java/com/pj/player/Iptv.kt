@@ -215,7 +215,14 @@ fun IptvTab() {
                             val c = shown[i]
                             Row(Modifier.fillMaxWidth().clickable { playVideo(ctx, queue, queue[i]) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(40.dp).clip(CircleShape).background(Pj.folder), Alignment.Center) {
-                                    Text(c.name.firstOrNull()?.uppercase() ?: "?", fontWeight = FontWeight.Bold)
+                                    val letter: @Composable () -> Unit = {
+                                        Box(Modifier.fillMaxSize(), Alignment.Center) { Text(c.name.firstOrNull()?.uppercase() ?: "?", fontWeight = FontWeight.Bold) }
+                                    }
+                                    if (c.logo.isBlank()) letter() else coil.compose.SubcomposeAsyncImage(
+                                        model = c.logo, contentDescription = c.name, modifier = Modifier.fillMaxSize().padding(5.dp),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                        loading = { letter() }, error = { letter() },   // missing or dead logo link
+                                    )
                                 }
                                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                     Text(c.name, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
