@@ -119,17 +119,41 @@ object MusicHub {
 
     fun togglePlay() { p?.let { if (it.isPlaying) it.pause() else it.play() } }
 
+    private fun mediaItem(raw: AudioItem): MediaItem {
+        val it = MusicTags.apply(raw)
+        return MediaItem.Builder().setMediaId(it.id.toString()).setUri(it.uri).setMediaMetadata(
+            MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).setAlbumTitle(it.album).build()
+        ).build()
+    }
+
+    private fun indexOf(pl: ExoPlayer, id: Long) =
+        (0 until pl.mediaItemCount).firstOrNull { pl.getMediaItemAt(it).mediaId == id.toString() } ?: -1
+
+    /** Queue a song right after the current one. */
+    fun playNext(ctx: Context, item: AudioItem) {
+        val pl = p
+        if (pl == null || pl.mediaItemCount == 0) { play(ctx, listOf(item), 0); return }
+        if (current()?.id == item.id) return
+        val old = indexOf(pl, item.id)
+        if (old >= 0) pl.removeMediaItem(old)
+        queue = queue.filter { it.id != item.id } + item
+        pl.addMediaItem(pl.currentMediaItemIndex + 1, mediaItem(item))
+        pl.shuffleModeEnabled = false
+    }
+
+    fun remove(id: Long): Boolean {
+        val pl = p ?: return false
+        val i = indexOf(pl, id)
+        if (i < 0) return false
+        pl.removeMediaItem(i)
+        queue = queue.filter { it.id != id }
+        return true
+    }
+
     fun play(ctx: Context, items: List<AudioItem>, index: Int) {
         queue = items
         val pl = player(ctx)
-        pl.setMediaItems(
-            items.map { raw ->
-                val it = MusicTags.apply(raw)
-                MediaItem.Builder().setMediaId(it.id.toString()).setUri(it.uri).setMediaMetadata(
-                    MediaMetadata.Builder().setTitle(it.title).setArtist(it.artist).setAlbumTitle(it.album).build()
-                ).build()
-            }, index, 0L,
-        )
+        pl.setMediaItems(items.map { mediaItem(it) }, index, 0L)
         pl.prepare(); pl.play()
         if (pl.audioSessionId != C.AUDIO_SESSION_ID_UNSET) eq.attach(pl.audioSessionId)
         updateAuto()
@@ -211,6 +235,8 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
     var showTags by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var sleepMenu by remember { mutableStateOf(false) }
+    var customTimer by remember { mutableStateOf(false) }
+    var showList by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize()
@@ -245,6 +271,7 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
                 Box {
                     ChipBtn(Icons.Default.Timer, sleepJob?.isActive == true) { sleepMenu = true }
                     DropdownMenu(sleepMenu, { sleepMenu = false }) {
+                        DropdownMenuItem(text = { Text("Custom…") }, onClick = { sleepMenu = false; customTimer = true })
                         listOf(0, 15, 30, 60).forEach { m ->
                             DropdownMenuItem(
                                 text = { Text(if (m == 0) "Off" else "$m min") },
@@ -260,6 +287,7 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
                     }
                 }
             }
+            ChipBtn(Icons.Default.QueueMusic, showList) { showList = true }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ChipBtn(if (repeat == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat, repeat != Player.REPEAT_MODE_OFF) {
                     player.repeatMode = when (repeat) {
@@ -301,6 +329,28 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
     }
+
+    if (customTimer) {
+        var minutes by remember { mutableStateOf("") }
+        val m = minutes.toLongOrNull() ?: 0L
+        AlertDialog(
+            onDismissRequest = { customTimer = false },
+            title = { Text("Sleep timer") },
+            text = {
+                OutlinedTextField(minutes, { v -> minutes = v.filter { it.isDigit() }.take(4) }, singleLine = true, label = { Text("Minutes") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number))
+            },
+            confirmButton = {
+                TextButton({
+                    customTimer = false; sleepJob?.cancel()
+                    sleepJob = scope.launch { delay(m * 60_000L); player.pause() }
+                    Toast.makeText(ctx, "Sleep timer: $m min", Toast.LENGTH_SHORT).show()
+                }, enabled = m > 0) { Text("Start") }
+            },
+            dismissButton = { TextButton({ customTimer = false }) { Text("Cancel") } },
+        )
+    }
+    if (showList) PlaylistScreen(player) { showList = false }
 
     if (dialog != 0) {
         SongsDialog(
@@ -344,7 +394,7 @@ private fun TimePill(t: String) {
 private fun ChipBtn(icon: ImageVector, active: Boolean, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = if (active) 0.25f else 0.1f))
-            .clickable(onClick = onClick).padding(horizontal = 22.dp, vertical = 12.dp),
+            .clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 12.dp),
     ) { Icon(icon, null, tint = if (active) Pj.blue else Color.White.copy(alpha = 0.7f)) }
 }
 

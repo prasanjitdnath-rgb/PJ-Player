@@ -38,6 +38,7 @@ data class AudioItem(
     val id: Long, val uri: Uri, val title: String, val artist: String, val album: String, val durationMs: Long,
     val genre: String = "",
     val folder: String = "",
+    val path: String = "",
 )
 
 object AudioRepository {
@@ -59,6 +60,7 @@ object AudioRepository {
                     id, ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id),
                     c.getString(1) ?: "Unknown", artist, c.getString(3) ?: "", c.getLong(4),
                     folder = c.getString(5)?.substringBeforeLast('/') ?: "",
+                    path = c.getString(5) ?: "",
                 )
             }
         }

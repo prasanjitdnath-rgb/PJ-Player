@@ -264,7 +264,7 @@ private fun HomeScreen(
         Box(Modifier.weight(1f)) {
             when (tab) {
                 0 -> FoldersTab(folders, loading, videoOk, acts, openFolder, onFavorites, onHub, requestPerm)
-                1 -> MusicTab(songs, loading, audioOk, requestPerm)
+                1 -> MusicTab(songs, loading, audioOk, requestPerm, acts.ops)
                 else -> IptvTab()
             }
         }
@@ -543,10 +543,13 @@ private fun MenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
 // ------------------------------------------------------------------ Music tab
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean, requestPerm: () -> Unit) {
+private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean, requestPerm: () -> Unit, ops: MediaOps) {
     val ctx = LocalContext.current
     @Suppress("UNUSED_VARIABLE") val tagV = MusicTags.version
     var editing by remember { mutableStateOf<AudioItem?>(null) }
+    var menuFor by remember { mutableStateOf<Long?>(null) }
+    var renaming by remember { mutableStateOf<AudioItem?>(null) }
+    var deleting by remember { mutableStateOf<AudioItem?>(null) }
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var choosing by remember { mutableStateOf(false) }
@@ -577,7 +580,21 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(list, key = { it.value.id }) { (i, s0) ->
                         val s = MusicTags.apply(s0)
-                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { MusicHub.play(ctx, shown, i) }, onLongClick = { editing = s }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { MusicHub.play(ctx, shown, i) }, onLongClick = { menuFor = s0.id }).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            DropdownMenu(menuFor == s0.id, { menuFor = null }) {
+                                @Composable
+                                fun entry(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, action: () -> Unit) =
+                                    DropdownMenuItem({ Text(label) }, { menuFor = null; action() }, leadingIcon = { Icon(icon, null) })
+                                entry("Play Now", Icons.Default.PlayArrow) { MusicHub.play(ctx, shown, i) }
+                                entry("Play Next", Icons.Default.SkipNext) { MusicHub.playNext(ctx, s0); android.widget.Toast.makeText(ctx, "Will play next", android.widget.Toast.LENGTH_SHORT).show() }
+                                entry("Remove from playlist", Icons.Default.Clear) {
+                                    val done = MusicHub.remove(s0.id)
+                                    android.widget.Toast.makeText(ctx, if (done) "Removed from playlist" else "Not in the playlist", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                entry("Rename", Icons.Default.Edit) { renaming = s0 }
+                                entry("Delete", Icons.Default.Delete) { deleting = s0 }
+                                entry("Song Details", Icons.Default.Info) { editing = s }
+                            }
                             AudioThumb(s, Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)))
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
@@ -592,6 +609,26 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
         }
     }
     editing?.let { TagEditorDialog(it) { editing = null } }
+    fun asFile(a: AudioItem) = VideoItem(a.id, a.uri, a.path.substringAfterLast('/'), a.durationMs, 0, 0, path = a.path)
+    renaming?.let { song ->
+        var name by remember(song.id) { mutableStateOf(song.path.substringAfterLast('/').substringBeforeLast('.')) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename file") },
+            text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+            confirmButton = { TextButton({ renaming = null; ops.rename(asFile(song), name) }) { Text("Rename") } },
+            dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
+        )
+    }
+    deleting?.let { song ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete permanently?") },
+            text = { Text(song.path.substringAfterLast('/')) },
+            confirmButton = { TextButton({ deleting = null; MusicHub.remove(song.id); ops.deleteForever(listOf(asFile(song))) }) { Text("Delete") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
+        )
+    }
     if (choosing) {
         fun save(v: Set<String>) { saved = v; Prefs.hiddenMusicFolders = v }
         AlertDialog(
