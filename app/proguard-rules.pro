@@ -12,3 +12,6 @@
 -dontwarn javax.**
 -dontwarn org.slf4j.**
 -dontwarn com.fasterxml.jackson.**
+
+# optional XZ/7z codecs referenced by commons-compress but not used
+-dontwarn org.tukaani.xz.**
