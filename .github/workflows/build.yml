@@ -14,8 +14,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: "8.10.2"
-      - run: gradle assembleDebug --no-daemon
+      - run: gradle assembleRelease --no-daemon
       - uses: actions/upload-artifact@v6
         with:
-          name: PJ-Player-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: PJ-Player-apk
+          path: app/build/outputs/apk/release/*.apk

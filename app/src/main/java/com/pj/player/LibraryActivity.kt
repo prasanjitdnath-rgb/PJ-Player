@@ -638,7 +638,9 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                 val tag = MusicTags.Tag(t, song.artist, song.album, old?.genre ?: song.genre, old?.year ?: "")
                 ops.rename(asFile(song), t) {
                     MusicTags.save(song.id, tag, null)
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) { TagWriter.write(ctx, song.uri, tag, null) }
+                    MusicHub.scope.launch {
+                        MusicHub.whileReleased(song.id) { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { TagWriter.write(ctx, song.uri, tag, null) } }
+                    }
                 }
             }) { Text("Rename") } },
             dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },

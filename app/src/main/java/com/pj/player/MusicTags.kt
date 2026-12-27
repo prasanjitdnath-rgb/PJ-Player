@@ -290,14 +290,15 @@ fun TagEditorDialog(item: AudioItem, onDismiss: () -> Unit) {
                 {
                     val tag = MusicTags.Tag(title.trim(), artist.trim(), album.trim(), genre.trim(), year.trim())
                     MusicTags.save(item.id, tag, artBytes)          // always keep it inside PJ Player too
-                    MusicHub.pause()                                 // the file is about to be replaced
                     saving = true
                     scope.launch {
                         val request = withContext(Dispatchers.IO) { TagWriter.accessRequest(ctx, item.uri) }
                         val doWrite: () -> Unit = {
                             scope.launch {
-                                val err = withContext(Dispatchers.IO) {
-                                    TagWriter.write(ctx, item.uri, tag, artBytes).also { MusicTags.renameToTitle(ctx, item.uri, tag.title) }
+                                val err = MusicHub.whileReleased(item.id) {
+                                    withContext(Dispatchers.IO) {
+                                        TagWriter.write(ctx, item.uri, tag, artBytes).also { MusicTags.renameToTitle(ctx, item.uri, tag.title) }
+                                    }
                                 }
                                 Toast.makeText(
                                     ctx,

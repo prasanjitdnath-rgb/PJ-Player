@@ -73,7 +73,7 @@ object MusicHub {
     val eq = EqController()
     @Volatile var auto: AutoResult? = null
     private var appCtx: Context? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     fun updateAuto() {
         val ctx = appCtx ?: return
@@ -102,7 +102,11 @@ object MusicHub {
                 pl.addListener(object : Player.Listener {
                     override fun onAudioSessionIdChanged(audioSessionId: Int) { eq.attach(audioSessionId); updateAuto() }
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { updateAuto() }
+                    private var retried: String? = null
                     override fun onPlayerError(error: PlaybackException) {
+                        // a file that was just renamed or rescanned usually opens on a second try
+                        val id = pl.currentMediaItem?.mediaId
+                        if (id != null && id != retried) { retried = id; pl.prepare(); return }
                         // A file that can't be decoded must not stop the queue: tell the user and move on.
                         Toast.makeText(app, "Can't play this file — skipped", Toast.LENGTH_SHORT).show()
                         if (pl.hasNextMediaItem()) { pl.seekToNextMediaItem(); pl.prepare(); pl.play() } else pl.stop()
@@ -146,12 +150,25 @@ object MusicHub {
         pl.shuffleModeEnabled = false
     }
 
+    /** Releases the playing file while [block] rewrites it, then carries on from the same spot. */
+    suspend fun <T> whileReleased(id: Long, block: suspend () -> T): T {
+        val pl = p?.takeIf { current()?.id == id } ?: return block()
+        val at = pl.currentPosition
+        val play = pl.playWhenReady
+        pl.stop()   // keeps the play list
+        try { return block() } finally {
+            pl.seekTo(pl.currentMediaItemIndex, at); pl.prepare(); pl.playWhenReady = play
+        }
+    }
+
     fun remove(id: Long): Boolean {
         val pl = p ?: return false
         val i = indexOf(pl, id)
         if (i < 0) return false
+        val wasLast = i == pl.currentMediaItemIndex && i == pl.mediaItemCount - 1
         pl.removeMediaItem(i)
         queue = queue.filter { it.id != id }
+        if (wasLast && pl.mediaItemCount > 0) pl.seekTo(0, 0L)   // carry on from the top
         return true
     }
 
@@ -234,7 +251,6 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
     val avg = remember(art) {
         art?.let { Color(Bitmap.createScaledBitmap(it, 1, 1, true).getPixel(0, 0)) } ?: Pj.folder
     }
-    var dialog by remember { mutableStateOf(0) } // 1 songs, 2 search, 3 queue
     var sleepJob by remember { mutableStateOf<Job?>(null) }
     var showEq by remember { mutableStateOf(false) }
     var showTags by remember { mutableStateOf(false) }
@@ -363,14 +379,6 @@ private fun MusicScreen(player: ExoPlayer, onBack: () -> Unit) {
     }
     if (showList) PlaylistScreen(player) { showList = false }
 
-    if (dialog != 0) {
-        SongsDialog(
-            title = when (dialog) { 3 -> "Queue"; 2 -> "Search"; else -> "All songs" },
-            songs = queue, searchable = dialog == 2, current = idx,
-            onPick = { i -> player.seekTo(i, 0L); player.play(); dialog = 0 },
-            onDismiss = { dialog = 0 },
-        )
-    }
     if (showEq) EqualizerDialog(MusicHub.eq, MusicHub.auto) { showEq = false }
     if (showTags && item != null) TagEditorDialog(item) { showTags = false }
 }
@@ -416,11 +424,6 @@ private fun RoundCtl(icon: ImageVector, size: androidx.compose.ui.unit.Dp, iconS
     }
 }
 
-@Composable
-private fun BarIcon(icon: ImageVector, onClick: () -> Unit) {
-    IconButton(onClick) { Icon(icon, null, tint = Color(0xFF9E9E9E), modifier = Modifier.size(34.dp)) }
-}
-
 /** Waveform-style seek bar (bar heights are decorative; progress and seeking are real). */
 @Composable
 private fun WaveSeek(progress: Float, seed: Long, onSeek: (Float) -> Unit, modifier: Modifier) {
@@ -451,37 +454,6 @@ private fun WaveSeek(progress: Float, seed: Long, onSeek: (Float) -> Unit, modif
             )
         }
     }
-}
-
-@Composable
-private fun SongsDialog(
-    title: String, songs: List<AudioItem>, searchable: Boolean, current: Int,
-    onPick: (Int) -> Unit, onDismiss: () -> Unit,
-) {
-    var q by remember { mutableStateOf("") }
-    val shown = songs.withIndex().filter { q.isBlank() || it.value.title.contains(q, true) || it.value.artist.contains(q, true) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column {
-                if (searchable) OutlinedTextField(q, { q = it }, singleLine = true, placeholder = { Text("Title or artist") }, modifier = Modifier.fillMaxWidth())
-                LazyColumn(Modifier.heightIn(max = 380.dp)) {
-                    itemsIndexed(shown) { _, (i, s) ->
-                        Row(Modifier.fillMaxWidth().clickable { onPick(i) }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            AudioThumb(s, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (i == current) Pj.blue else Color.Unspecified)
-                                Text(s.artist, fontSize = 12.sp, color = Pj.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onDismiss) { Text("Close") } },
-    )
 }
 
 /** Compact "now playing" bar shown under the Music list; tap to open the full player. */

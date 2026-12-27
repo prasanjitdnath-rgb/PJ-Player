@@ -167,10 +167,14 @@ fun IptvTab() {
         }
     }
 
+    var hideDead by remember { mutableStateOf(true) }
+    LaunchedEffect(shown, reload) { ChannelHealth.check(ctx, shown.map { it.url }) }
+    val visible by remember(shown) { derivedStateOf { if (hideDead) shown.filter { ChannelHealth.alive[it.url] != false } else shown } }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("IPTV", fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (current != null) HeaderIcon(Icons.Default.Refresh, "Reload") { reload++ }
+            if (current != null) HeaderIcon(Icons.Default.Refresh, "Reload") { ChannelHealth.reset(); reload++ }
             HeaderIcon(Icons.Default.Add, "Add playlist") { showAdd = true }
         }
         if (lists.isEmpty()) {
@@ -202,17 +206,18 @@ fun IptvTab() {
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             )
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(hideDead, { hideDead = !hideDead }, { Text("Hide offline") })
                 groups.forEach { g -> FilterChip(group == g, { group = g }, { Text(g, maxLines = 1) }) }
             }
             when {
                 loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Pj.blue) }
                 error != null -> Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Text(error ?: "", color = Pj.red) }
-                shown.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Text("No channels", color = Pj.dim) }
+                visible.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), Alignment.Center) { Text("No channels", color = Pj.dim) }
                 else -> {
-                    val queue = remember(shown) { shown.map { VideoItem(-1, Uri.parse(it.url), it.name, 0, 0, 0) } }
+                    val queue = remember(visible) { visible.map { VideoItem(-1, Uri.parse(it.url), it.name, 0, 0, 0) } }
                     LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp)) {
-                        items(shown.size, key = { "$it-${shown[it].url}" }) { i ->
-                            val c = shown[i]
+                        items(visible.size, key = { "$it-${visible[it].url}" }) { i ->
+                            val c = visible[i]
                             Row(Modifier.fillMaxWidth().clickable { playVideo(ctx, queue, queue[i]) }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.size(40.dp).clip(CircleShape).background(Pj.folder), Alignment.Center) {
                                     val letter: @Composable () -> Unit = {

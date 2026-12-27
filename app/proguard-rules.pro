@@ -3,3 +3,12 @@
 -keep class com.sun.jna.** { *; }
 -keep class org.vosk.** { *; }
 -dontwarn java.awt.**
+
+# libraries that use reflection or native callbacks
+-keep class org.jaudiotagger.** { *; }
+-keep class com.fasterxml.jackson.** { *; }
+-keepattributes Signature,*Annotation*,InnerClasses
+-dontwarn java.beans.**
+-dontwarn javax.**
+-dontwarn org.slf4j.**
+-dontwarn com.fasterxml.jackson.**
