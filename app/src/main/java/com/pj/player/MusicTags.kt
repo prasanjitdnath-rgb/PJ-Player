@@ -120,20 +120,17 @@ object MusicTags {
         }.getOrNull()
     }
 
-    /** Shrinks picked / downloaded art to ≤ 800 px JPEG. */
+    /** Keeps the original JPEG/PNG bytes; only very large or unusual pictures are re-encoded. */
     fun normalizeArt(bytes: ByteArray): ByteArray? = runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        val big = max(o.outWidth, o.outHeight)
+        if (big in 1..3000 && bytes.size < 5_000_000 && o.outMimeType in listOf("image/jpeg", "image/png")) return@runCatching bytes
         var sample = 1
-        while (bounds.outWidth / sample > 1600) sample *= 2
+        while (big / sample > 3000) sample *= 2
         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
             ?: return@runCatching null
-        val big = max(bmp.width, bmp.height)
-        val scaled = if (big > 800) {
-            val k = 800f / big
-            Bitmap.createScaledBitmap(bmp, (bmp.width * k).toInt(), (bmp.height * k).toInt(), true)
-        } else bmp
-        ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
     }.getOrNull()
 }
 
@@ -177,7 +174,7 @@ object MusicWeb {
             WebTrack(
                 it.optString("trackName"), it.optString("artistName"), it.optString("collectionName"),
                 it.optString("primaryGenreName"), it.optString("releaseDate").take(4),
-                it.optString("artworkUrl100").replace("100x100bb", "600x600bb"), "iTunes",
+                it.optString("artworkUrl100").replace("100x100bb", if (Prefs.artHiRes) "1500x1500bb" else "600x600bb"), "iTunes",
             )
         }.filter { it.title.isNotBlank() }
     }
@@ -224,6 +221,15 @@ fun TagEditorDialog(item: AudioItem, onDismiss: () -> Unit) {
         }
     }
 
+    LaunchedEffect(item.id) {
+        val (g, y) = withContext(Dispatchers.IO) { TagWriter.genreYear(ctx, item.uri) }
+        if (genre.isBlank()) genre = g
+        if (year.isBlank()) year = y
+    }
+    // repair text like "â€¦" that was saved with the wrong encoding
+    LaunchedEffect(item.id) {
+        if ("â€" in title) runCatching { String(title.toByteArray(charset("windows-1252")), Charsets.UTF_8) }.onSuccess { title = it }
+    }
     LaunchedEffect(item.id) { preview = withContext(Dispatchers.IO) { loadAudioArt(ctx, item, 300) } }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->

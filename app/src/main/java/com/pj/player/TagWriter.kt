@@ -41,6 +41,21 @@ object TagWriter {
         ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()
 
+    private fun filePath(ctx: Context, uri: Uri): String? = runCatching {
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+
+    /** Genre and year as stored inside the file. Run on a background thread. */
+    fun genreYear(ctx: Context, uri: Uri): Pair<String, String> {
+        val ext = (displayName(ctx, uri) ?: "audio.mp3").substringAfterLast('.', "mp3").lowercase()
+        val tmp = File(ctx.cacheDir, "tagread_${System.nanoTime()}.$ext")
+        return try {
+            ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { i.copyTo(it) } }
+            val t = AudioFileIO.read(tmp).tag
+            (t?.getFirst(FieldKey.GENRE) ?: "") to (t?.getFirst(FieldKey.YEAR) ?: "")
+        } catch (e: Throwable) { "" to "" } finally { tmp.delete() }
+    }
+
     /** Returns null on success, or a short error message. Run on a background thread. */
     fun write(ctx: Context, uri: Uri, tag: MusicTags.Tag, art: ByteArray?): String? {
         val ext = (displayName(ctx, uri) ?: uri.lastPathSegment ?: "audio.mp3").substringAfterLast('.', "mp3").lowercase().ifEmpty { "mp3" }
@@ -51,7 +66,7 @@ object TagWriter {
             if (!copied) return "couldn't read the file"
 
             val audio = AudioFileIO.read(tmp)
-            val t = audio.tagOrCreateAndSetDefault
+            val t = audio.tagAndConvertOrCreateAndSetDefault
             if (tag.title.isNotBlank()) t.setField(FieldKey.TITLE, tag.title)
             if (tag.artist.isNotBlank()) t.setField(FieldKey.ARTIST, tag.artist)
             if (tag.album.isNotBlank()) t.setField(FieldKey.ALBUM, tag.album)
@@ -61,7 +76,7 @@ object TagWriter {
                 t.deleteArtworkField()
                 val cover = StandardArtwork()
                 cover.binaryData = art
-                cover.mimeType = "image/jpeg"
+                cover.mimeType = if (art.size > 1 && art[0] == 0x89.toByte() && art[1] == 0x50.toByte()) "image/png" else "image/jpeg"
                 cover.pictureType = 3 // front cover
                 t.setField(cover)
             }
@@ -79,6 +94,7 @@ object TagWriter {
                     if (tag.album.isNotBlank()) put(MediaStore.Audio.Media.ALBUM, tag.album)
                 }, null, null)
             }
+            android.media.MediaScannerConnection.scanFile(ctx, arrayOf(filePath(ctx, uri) ?: ""), null, null)
             null
         } catch (t: Throwable) {
             t.message ?: t.javaClass.simpleName

@@ -492,8 +492,42 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
         val v = ui.videoSize
         val ratio = if (v.width > 0 && v.height > 0) (v.width.toFloat() / v.height).coerceIn(0.42f, 2.39f) else 16f / 9f
         runCatching {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational((ratio * 1000).toInt(), 1000)).build())
+            enterPictureInPictureMode(pipParams(ratio))
+            registerPipControls()
         }
+    }
+
+    private var pipReceiver: android.content.BroadcastReceiver? = null
+
+    private fun pipParams(ratio: Float? = null): PictureInPictureParams {
+        fun action(code: Int, icon: Int, label: String) = android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(this, icon), label, label,
+            android.app.PendingIntent.getBroadcast(this, code, Intent("com.pj.player.PIP").setPackage(packageName).putExtra("c", code),
+                android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT))
+        val playing = player?.playWhenReady == true
+        val b = PictureInPictureParams.Builder().setActions(listOf(
+            action(1, android.R.drawable.ic_media_rew, "Back 10 seconds"),
+            if (playing) action(2, android.R.drawable.ic_media_pause, "Pause") else action(2, android.R.drawable.ic_media_play, "Play"),
+            action(3, android.R.drawable.ic_media_ff, "Forward 10 seconds")))
+        ratio?.let { b.setAspectRatio(Rational((it * 1000).toInt(), 1000)) }
+        return b.build()
+    }
+
+    private fun registerPipControls() {
+        if (pipReceiver != null) return
+        pipReceiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context, i: Intent) {
+                val p = player ?: return
+                when (i.getIntExtra("c", 0)) {
+                    1 -> p.seekTo((p.currentPosition - 10_000).coerceAtLeast(0))
+                    2 -> if (p.playWhenReady) p.pause() else p.play()
+                    3 -> p.seekTo(p.currentPosition + 10_000)
+                }
+                setPictureInPictureParams(pipParams())
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(this, pipReceiver, android.content.IntentFilter("com.pj.player.PIP"),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     override fun cycleRepeat() {
@@ -690,6 +724,7 @@ class VideoPlayerActivity : ComponentActivity(), PlayerActions {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         ui.inPip = isInPictureInPictureMode
+        if (!isInPictureInPictureMode) { pipReceiver?.let { unregisterReceiver(it) }; pipReceiver = null }
     }
     override fun onStop() {
         super.onStop()
@@ -790,6 +825,15 @@ fun VideoPlayerScreen(player: ExoPlayer, ui: PlayerUiState, actions: PlayerActio
             ControlsLayer(player, ui, actions)
         }
 
+        if (ui.inPip) {   // see-through time bar inside the floating window
+            var at by remember { mutableStateOf(0L to 0L) }
+            LaunchedEffect(player) { while (true) { at = player.currentPosition to player.duration.coerceAtLeast(0); kotlinx.coroutines.delay(500) } }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp)) {
+                Text("${fmtDur(at.first)} / ${fmtDur(at.second)}", color = Color.White.copy(alpha = 0.8f), fontSize = 9.sp)
+                LinearProgressIndicator(progress = { if (at.second > 0) at.first.toFloat() / at.second else 0f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp), color = Pj.blue.copy(alpha = 0.7f), trackColor = Color.White.copy(alpha = 0.25f))
+            }
+        }
         if (ui.buffering && !ui.inPip) CircularProgressIndicator(Modifier.align(Alignment.Center).size(36.dp), color = Pj.blue, strokeWidth = 3.dp)
 
         AnimatedVisibility(ui.locked && ui.unlockVisible, Modifier.align(Alignment.BottomStart).padding(24.dp)) {

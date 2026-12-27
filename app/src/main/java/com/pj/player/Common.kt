@@ -39,6 +39,9 @@ data class AudioItem(
     val genre: String = "",
     val folder: String = "",
     val path: String = "",
+    val size: Long = 0,
+    val year: Int = 0,
+    val added: Long = 0,
 )
 
 object AudioRepository {
@@ -46,6 +49,7 @@ object AudioRepository {
         val proj = arrayOf(
             MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA,
+            MediaStore.Audio.Media.SIZE, MediaStore.Audio.Media.YEAR, MediaStore.Audio.Media.DATE_ADDED,
         )
         val out = ArrayList<AudioItem>()
         ctx.contentResolver.query(
@@ -61,6 +65,7 @@ object AudioRepository {
                     c.getString(1) ?: "Unknown", artist, c.getString(3) ?: "", c.getLong(4),
                     folder = c.getString(5)?.substringBeforeLast('/') ?: "",
                     path = c.getString(5) ?: "",
+                    size = c.getLong(6), year = c.getInt(7), added = c.getLong(8),
                 )
             }
         }
@@ -101,11 +106,19 @@ fun loadThumb(ctx: Context, v: VideoItem): Bitmap? = runCatching {
     }
 }.getOrNull()
 
+private fun embeddedArt(ctx: Context, uri: android.net.Uri): Bitmap? = runCatching {
+    val r = MediaMetadataRetriever()
+    try { r.setDataSource(ctx, uri); r.embeddedPicture?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } finally { r.release() }
+}.getOrNull()
+
 fun loadAudioArt(ctx: Context, a: AudioItem, size: Int = 600): Bitmap? {
-    ArtCache.get(a.id)?.let { return it }
+    // a small cached thumbnail must not be stretched into the big player view
+    ArtCache.get(a.id)?.takeIf { size < 400 || it.width >= 400 }?.let { return it }
     MusicTags.artFile(a.id)?.let { f ->
         runCatching { BitmapFactory.decodeFile(f.path) }.getOrNull()?.let { ArtCache.put(a.id, it); return it }
     }
+    // big views use the real picture: Android's thumbnail is low resolution
+    if (size >= 400) embeddedArt(ctx, a.uri)?.let { ArtCache.put(a.id, it); return it }
     val bmp = runCatching {
         if (Build.VERSION.SDK_INT >= 29) ctx.contentResolver.loadThumbnail(a.uri, Size(size, size), null) else null
     }.getOrNull() ?: runCatching {

@@ -560,6 +560,10 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var linking by remember { mutableStateOf(false) }
+    var groupBy by remember { mutableIntStateOf(0) }   // 0 all, 1 album, 2 artist, 3 year, 4 newest
+    var picked by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(songs) { if (Prefs.artDownload) fetchMissingArt(ctx, songs) }
+    androidx.activity.compose.BackHandler(picked != null) { picked = null }
     @Suppress("UNUSED_VARIABLE") val tagV = MusicTags.version
     var editing by remember { mutableStateOf<AudioItem?>(null) }
     var menuFor by remember { mutableStateOf<Long?>(null) }
@@ -592,6 +596,42 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
             loading -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator(color = Pj.blue) }
             shown.isEmpty() -> Message(if (songs.isEmpty()) "No music found on this device" else "All folders are unticked") {}
             else -> {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("All Songs", "Album", "Artist", "Year", "New 10").forEachIndexed { n, label ->
+                        FilterChip(groupBy == n, { groupBy = n; picked = null }, { Text(label) })
+                    }
+                }
+                fun groupName(a: AudioItem): String = MusicTags.apply(a).let { m ->
+                    when (groupBy) {
+                        1 -> m.album.ifBlank { "Unknown album" }
+                        2 -> m.artist
+                        else -> MusicTags.get(a.id)?.year?.takeIf { it.isNotBlank() } ?: a.year.takeIf { it > 0 }?.toString() ?: "Unknown year"
+                    }
+                }
+                if (groupBy in 1..3 && picked == null && query.isBlank()) {
+                    val groups = shown.groupBy { groupName(it) }.toList()
+                        .let { g -> if (groupBy == 3) g.sortedByDescending { it.first } else g.sortedBy { it.first.lowercase() } }
+                    LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(groups, key = { it.first }) { (name, members) ->
+                            Row(Modifier.fillMaxWidth().clickable { picked = name }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp))) {
+                                    AudioThumb(members.first(), Modifier.fillMaxSize())
+                                    if (groupBy == 2 && Prefs.artistImages) ArtistImage(name, Modifier.fillMaxSize())
+                                }
+                                Column(Modifier.padding(start = 14.dp)) {
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${members.size} songs", fontSize = 12.sp, color = Pj.dim)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                picked?.let { TextButton({ picked = null }) { Text("← $it") } }
+                val shown = when {
+                    groupBy == 4 -> shown.sortedByDescending { it.added }.take(10)
+                    groupBy in 1..3 && picked != null -> shown.filter { groupName(it) == picked }
+                    else -> shown
+                }
                 val list = shown.withIndex().filter { query.isBlank() || it.value.title.contains(query.trim(), true) || it.value.artist.contains(query.trim(), true) }
                 LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(list, key = { it.value.id }) { (i, s0) ->
@@ -617,9 +657,13 @@ private fun MusicTab(songs: List<AudioItem>, loading: Boolean, audioOk: Boolean,
                                 Text(s.title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(s.artist, fontSize = 13.sp, color = Pj.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                            Text(fmtDur(s.durationMs), fontSize = 12.sp, color = Pj.dim)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(fmtDur(s.durationMs), fontSize = 12.sp, color = Pj.dim)
+                                if (s0.size > 0) Text(fmtSize(s0.size), fontSize = 11.sp, color = Pj.dim)
+                            }
                         }
                     }
+                }
                 }
             }
         }
@@ -819,6 +863,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
         Spacer(Modifier.height(8.dp))
         HubCard {
             if (Build.VERSION.SDK_INT >= 31) TextButton({ openManageMedia(ctx) }) { Text("Delete without system popup (Media management)") }
+            AlbumArtSettings()
             SwitchRow("Resume playback", "Continue videos where you left off", resume) { resume = it; Prefs.resume = it }
             var bg by remember { mutableStateOf(Prefs.backgroundPlay) }
             var hold by remember { mutableFloatStateOf(Prefs.holdSpeed) }
@@ -856,7 +901,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Text(title, fontSize = 17.sp); Text(sub, fontSize = 13.sp, color = Pj.dim) }
         Switch(checked, onChange)

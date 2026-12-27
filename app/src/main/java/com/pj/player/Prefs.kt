@@ -133,6 +133,18 @@ object Prefs {
     var backgroundPlay: Boolean
         get() = sp.getBoolean("backgroundPlay", false)
         set(v) { sp.edit().putBoolean("backgroundPlay", v).apply() }
+    var artDownload: Boolean
+        get() = sp.getBoolean("artDownload", false)
+        set(v) { sp.edit().putBoolean("artDownload", v).apply() }
+    var artistImages: Boolean
+        get() = sp.getBoolean("artistImages", false)
+        set(v) { sp.edit().putBoolean("artistImages", v).apply() }
+    var artHiRes: Boolean
+        get() = sp.getBoolean("artHiRes", false)
+        set(v) { sp.edit().putBoolean("artHiRes", v).apply() }
+    var artMissed: Set<String>
+        get() = sp.getStringSet("artMissed", null).orEmpty()
+        set(v) { sp.edit().putStringSet("artMissed", v).apply() }
     var dubProvider: Int
         get() = sp.getInt("dubProvider", 0)
         set(v) { sp.edit().putInt("dubProvider", v).apply() }
